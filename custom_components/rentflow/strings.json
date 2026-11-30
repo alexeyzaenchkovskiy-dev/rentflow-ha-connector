@@ -1,0 +1,175 @@
+{
+  "config": {
+    "step": {
+      "user": {
+        "title": "Connect to RentFlow",
+        "description": "Enter the MQTT broker details you received from RentFlow. The connection is checked before saving.",
+        "data": {
+          "host": "Broker host",
+          "port": "Port",
+          "use_tls": "Use TLS",
+          "username": "Username",
+          "password": "Password",
+          "client_id": "Client ID",
+          "topic_prefix": "Topic prefix"
+        },
+        "data_description": {
+          "host": "Host name of the RentFlow MQTT broker, without mqtt:// or a port.",
+          "port": "8883 for TLS (recommended), usually 1883 without TLS.",
+          "use_tls": "Encrypt the connection. Turn off only if RentFlow told you to.",
+          "username": "MQTT username from RentFlow.",
+          "password": "MQTT password from RentFlow.",
+          "client_id": "Leave empty to generate one automatically (USERNAME-ha-xxxxxx). Must be unique per hub.",
+          "topic_prefix": "Leave empty to use USERNAME/rentflow. Messages go to PREFIX/METER_ID."
+        }
+      },
+      "reconfigure": {
+        "title": "Change RentFlow connection",
+        "description": "Change the connection settings for {host}. Leave the password empty to keep the current one. The connection is checked before saving.",
+        "data": {
+          "host": "Broker host",
+          "port": "Port",
+          "use_tls": "Use TLS",
+          "username": "Username",
+          "password": "Password",
+          "client_id": "Client ID",
+          "topic_prefix": "Topic prefix"
+        },
+        "data_description": {
+          "host": "Host name of the RentFlow MQTT broker, without mqtt:// or a port.",
+          "port": "8883 for TLS (recommended), usually 1883 without TLS.",
+          "use_tls": "Encrypt the connection. Turn off only if RentFlow told you to.",
+          "username": "MQTT username from RentFlow.",
+          "password": "Leave empty to keep the saved password.",
+          "client_id": "Leave empty to generate a new one automatically. Must be unique per hub.",
+          "topic_prefix": "Leave empty to use USERNAME/rentflow. Messages go to PREFIX/METER_ID."
+        }
+      }
+    },
+    "error": {
+      "cannot_connect": "Cannot connect to the broker. Check the host, port and TLS setting and that the hub has internet access.",
+      "invalid_auth": "The broker rejected the username or password.",
+      "tls_error": "Secure (TLS) connection failed. Check the port and the TLS setting.",
+      "invalid_topic_prefix": "The topic prefix must not contain + or #.",
+      "unknown": "Unexpected error. See the Home Assistant log for details."
+    },
+    "abort": {
+      "already_configured": "This broker and username are already configured.",
+      "reconfigure_successful": "The connection settings were updated."
+    }
+  },
+  "options": {
+    "step": {
+      "init": {
+        "title": "RentFlow settings",
+        "menu_options": {
+          "settings": "Sending settings",
+          "add_zone": "Add zone",
+          "edit_zone": "Edit zone",
+          "remove_zone": "Remove zone"
+        }
+      },
+      "settings": {
+        "title": "Sending settings",
+        "data": {
+          "interval": "Send interval",
+          "include_timestamp": "Add timestamp to messages"
+        },
+        "data_description": {
+          "interval": "How often meter readings are sent, in seconds (15-3600).",
+          "include_timestamp": "Adds a UTC \"timestamp\" field to every message. Leave off unless RentFlow asked for it."
+        }
+      },
+      "add_zone": {
+        "title": "Add zone",
+        "description": "A zone is a group of meters powered from the same source. Pick the entity that shows the power source and type its states exactly as Home Assistant shows them (Developer tools → States); copy and paste the text. Letter case and surrounding spaces are ignored.\n\nCurrent state of {source_entity}: `{current_state}`",
+        "data": {
+          "name": "Zone name",
+          "source_entity": "Power source entity",
+          "grid_states": "States meaning GRID",
+          "generator_states": "States meaning GENERATOR",
+          "battery_states": "States meaning BATTERY",
+          "meters": "Energy meters"
+        },
+        "data_description": {
+          "name": "For example the building or the floor.",
+          "source_entity": "Any entity whose state shows where power comes from, e.g. the inverter's grid connection status.",
+          "grid_states": "Exact state text(s) when the zone is powered from the utility grid.",
+          "generator_states": "Exact state text(s) when the zone is powered from a generator.",
+          "battery_states": "Exact state text(s) when the zone runs on batteries (off-grid).",
+          "meters": "Cumulative energy sensors (kWh) of the breakers in this zone."
+        }
+      },
+      "edit_zone": {
+        "title": "Edit zone",
+        "data": {
+          "zone": "Zone"
+        }
+      },
+      "edit_zone_form": {
+        "title": "Edit zone {zone_name}",
+        "description": "Type the source states exactly as Home Assistant shows them (Developer tools → States); copy and paste the text. Letter case and surrounding spaces are ignored.\n\nCurrent state of {source_entity}: `{current_state}`",
+        "data": {
+          "name": "Zone name",
+          "source_entity": "Power source entity",
+          "grid_states": "States meaning GRID",
+          "generator_states": "States meaning GENERATOR",
+          "battery_states": "States meaning BATTERY",
+          "meters": "Energy meters"
+        },
+        "data_description": {
+          "name": "For example the building or the floor.",
+          "source_entity": "Any entity whose state shows where power comes from, e.g. the inverter's grid connection status.",
+          "grid_states": "Exact state text(s) when the zone is powered from the utility grid.",
+          "generator_states": "Exact state text(s) when the zone is powered from a generator.",
+          "battery_states": "Exact state text(s) when the zone runs on batteries (off-grid).",
+          "meters": "Cumulative energy sensors (kWh) of the breakers in this zone."
+        }
+      },
+      "remove_zone": {
+        "title": "Remove zone",
+        "description": "The zone's meters stop being sent to RentFlow.",
+        "data": {
+          "zone": "Zone"
+        }
+      }
+    },
+    "error": {
+      "name_required": "Enter a zone name.",
+      "name_exists": "A zone with this name already exists.",
+      "no_states": "Enter at least one source state.",
+      "reserved_state": "\"unavailable\" and \"unknown\" cannot be mapped: they mean the source is not known.",
+      "state_overlap": "The same state is listed under more than one power source.",
+      "no_meters": "Select at least one energy meter."
+    },
+    "abort": {
+      "zone_not_found": "This zone no longer exists."
+    }
+  },
+  "entity": {
+    "sensor": {
+      "connection": {
+        "name": "Connection",
+        "state": {
+          "connected": "Connected",
+          "disconnected": "Disconnected"
+        }
+      },
+      "last_publish": {
+        "name": "Last publish"
+      },
+      "messages_last_cycle": {
+        "name": "Messages last cycle"
+      },
+      "zone_source": {
+        "name": "Power source {zone_name}"
+      }
+    }
+  },
+  "issues": {
+    "source_unknown": {
+      "title": "RentFlow: power source of zone {zone} is unknown",
+      "description": "For more than 10 minutes the state `{state}` of {entity} has matched none of the states configured for zone {zone}. Meter readings of this zone are not sent to RentFlow until it matches again.\n\nCheck that the entity is available, then open the RentFlow integration options, edit zone {zone} and add this state under the right power source."
+    }
+  }
+}
