@@ -359,7 +359,7 @@ class RentFlowPublisher:
         if self.client.connected:
             for payload in plan.payloads:
                 topic = build_topic(self.topic_prefix, payload["hardware_id"])
-                if self.client.publish(topic, json.dumps(payload)):
+                if self.client.publish(topic, json.dumps(payload, ensure_ascii=False)):
                     sent += 1
                 else:
                     _LOGGER.debug("Publish to %s was not queued", topic)

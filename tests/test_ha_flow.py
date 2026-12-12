@@ -585,3 +585,55 @@ async def test_publish_group_without_inverter(hass: HomeAssistant) -> None:
     assert f"{entry.entry_id}_zone_z1" not in unique_ids
     assert entry.runtime_data._open_issues == {}
     await hass.config_entries.async_unload(entry.entry_id)
+
+
+async def test_cyrillic_names(hass: HomeAssistant) -> None:
+    """Cyrillic group, meter and device names work end to end."""
+    dev_reg = dr.async_get(hass)
+    ent_reg = er.async_get(hass)
+    z2m = MockConfigEntry(domain="mqtt", title="Z2M")
+    z2m.add_to_hass(hass)
+    device = dev_reg.async_get_or_create(
+        config_entry_id=z2m.entry_id, identifiers={("mqtt", "qf11")}, name="Офіс 1 · QF-1-1"
+    )
+    ent_reg.async_get_or_create(
+        "sensor", "mqtt", "qf11_energy", device_id=device.id,
+        suggested_object_id="ofis_1_energy",
+    )
+    hass.states.async_set(
+        "sensor.ofis_1_energy", "12.5",
+        {"unit_of_measurement": "kWh", "friendly_name": "Офіс 1 Енергія"},
+    )
+    entry = _entry()
+    entry.add_to_hass(hass)
+
+    result = await _start(hass, entry, "add_zone")
+    result = await hass.config_entries.options.async_configure(
+        result["flow_id"], {"name": "Офіси, 1 поверх", "inverter": "none"}
+    )
+    result = await hass.config_entries.options.async_configure(
+        result["flow_id"], {"meters": ["sensor.ofis_1_energy"]}
+    )
+    label = "Офіс 1 Енергія · sensor.ofis_1_energy"
+    assert [str(key) for key in result["data_schema"].schema] == ["all_meters", label]
+    result = await hass.config_entries.options.async_configure(
+        result["flow_id"], {label: "commercial_1"}
+    )
+    assert result["type"] is FlowResultType.CREATE_ENTRY
+
+    # A second group whose name differs only by Latin lookalike letters is a duplicate.
+    result = await _start(hass, entry, "add_zone")
+    result = await hass.config_entries.options.async_configure(
+        result["flow_id"], {"name": "Oфiси, 1 поверх", "inverter": "none"}
+    )
+    assert result["errors"] == {"name": "name_exists"}
+
+    client, patcher = await _setup_with_client(hass, entry)
+    try:
+        entry.runtime_data._async_cycle()
+    finally:
+        patcher.stop()
+    topic, body = client.publish.call_args.args
+    assert topic == "user/rentflow/Офіс 1 · QF-1-1"
+    assert body == '{"hardware_id": "Офіс 1 · QF-1-1", "power_source": "GRID", "metrics": {"energy": 12.5}}'
+    await hass.config_entries.async_unload(entry.entry_id)
