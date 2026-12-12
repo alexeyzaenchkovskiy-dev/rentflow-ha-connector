@@ -23,6 +23,8 @@ from .const import (
     CONF_HOST,
     CONF_INCLUDE_TIMESTAMP,
     CONF_INTERVAL,
+    CONF_NIGHT_END,
+    CONF_NIGHT_START,
     CONF_PASSWORD,
     CONF_PORT,
     CONF_TOPIC_PREFIX,
@@ -37,6 +39,7 @@ from .const import (
     ISSUE_SOURCE_UNKNOWN,
     UNMATCHED_ISSUE_AFTER,
     ZONE_ID,
+    ZONE_METER_TYPES,
     ZONE_METERS,
     ZONE_NAME,
     ZONE_SOURCE_ENTITY,
@@ -44,10 +47,13 @@ from .const import (
     signal_update,
 )
 from .core import (
+    DEFAULT_NIGHT_END,
+    DEFAULT_NIGHT_START,
     CyclePlan,
     ZoneInput,
     build_topic,
     energy_to_kwh,
+    is_night_time,
     parse_energy,
     plan_cycle,
     validate_hardware_id,
@@ -79,6 +85,8 @@ class RentFlowPublisher:
             options.get(CONF_INCLUDE_TIMESTAMP, DEFAULT_INCLUDE_TIMESTAMP)
         )
         self.zones: List[Dict[str, Any]] = list(options.get(CONF_ZONES, []))
+        self.night_start: str = options.get(CONF_NIGHT_START) or DEFAULT_NIGHT_START
+        self.night_end: str = options.get(CONF_NIGHT_END) or DEFAULT_NIGHT_END
 
         self.client = RentFlowMqttClient(
             host=self.host,
@@ -216,7 +224,8 @@ class RentFlowPublisher:
         inputs: List[ZoneInput] = []
         for zone in self.zones:
             source = self.hass.states.get(zone[ZONE_SOURCE_ENTITY])
-            meters: List[Tuple[str, Optional[str]]] = []
+            meter_types: Dict[str, str] = zone.get(ZONE_METER_TYPES) or {}
+            meters: List[Tuple[str, Optional[float], Optional[str]]] = []
             for entity_id in zone.get(ZONE_METERS, []):
                 hardware_id = self._resolve_hardware_id(entity_id, ent_reg, dev_reg)
                 if hardware_id is None:
@@ -237,7 +246,7 @@ class RentFlowPublisher:
                             entity_id,
                             unit,
                         )
-                meters.append((hardware_id, energy))
+                meters.append((hardware_id, energy, meter_types.get(entity_id)))
             inputs.append(
                 ZoneInput(
                     name=zone[ZONE_NAME],
@@ -249,7 +258,10 @@ class RentFlowPublisher:
             )
 
         now = dt_util.utcnow()
-        plan = plan_cycle(inputs, now if self.include_timestamp else None)
+        is_night = is_night_time(dt_util.now(), self.night_start, self.night_end)
+        plan = plan_cycle(
+            inputs, now if self.include_timestamp else None, is_night=is_night
+        )
         self._async_track_zones(plan, now)
 
         sent = 0
@@ -287,14 +299,18 @@ class RentFlowPublisher:
             zone_id = result.zone_id
             self.zone_sources[zone_id] = result.power_source
             self.zone_source_states[zone_id] = result.source_state
-            if result.power_source is not None:
+            # A zone whose meters do not depend on the source (one-zone and
+            # private two-zone) is never a problem.
+            if result.power_source is not None or not result.needs_source:
                 self._unmatched_since.pop(zone_id, None)
                 if self._open_issues.pop(zone_id, None) is not None:
                     ir.async_delete_issue(
                         self.hass, DOMAIN, issue_id_for_zone(self.entry.entry_id, zone_id)
                     )
                     _LOGGER.info(
-                        "Zone %s: power source is %s again", result.name, result.power_source
+                        "Zone %s: power source is %s again",
+                        result.name,
+                        result.power_source or "not needed",
                     )
                 continue
 
@@ -311,7 +327,7 @@ class RentFlowPublisher:
             if zone_id not in self._open_issues:
                 _LOGGER.warning(
                     "Zone %s: state %r of %s matches no power source for %s; "
-                    "nothing is sent for this zone",
+                    "commercial two- and three-zone meters of this zone are not sent",
                     result.name,
                     result.source_state,
                     zones_by_id.get(zone_id, {}).get(ZONE_SOURCE_ENTITY),

@@ -32,6 +32,7 @@ from homeassistant.helpers.selector import (
     TextSelector,
     TextSelectorConfig,
     TextSelectorType,
+    TimeSelector,
 )
 
 from .client import probe_connection
@@ -40,6 +41,8 @@ from .const import (
     CONF_HOST,
     CONF_INCLUDE_TIMESTAMP,
     CONF_INTERVAL,
+    CONF_NIGHT_END,
+    CONF_NIGHT_START,
     CONF_PASSWORD,
     CONF_PORT,
     CONF_TOPIC_PREFIX,
@@ -58,18 +61,23 @@ from .const import (
     MAX_INTERVAL,
     MIN_INTERVAL,
     ZONE_ID,
+    ZONE_METER_TYPES,
     ZONE_METERS,
     ZONE_NAME,
     ZONE_SOURCE_ENTITY,
     ZONE_STATES,
 )
 from .core import (
+    DEFAULT_NIGHT_END,
+    DEFAULT_NIGHT_START,
+    METER_TYPES,
     SOURCE_BATTERY,
     SOURCE_GENERATOR,
     SOURCE_GRID,
     UNMATCHABLE_STATES,
     find_overlaps,
     normalize_state,
+    parse_time_of_day,
 )
 
 _LOGGER = logging.getLogger(__name__)
@@ -81,6 +89,7 @@ _STATE_FIELDS = (
 )
 _FORBIDDEN_TOPIC_CHARS = ("+", "#", "\x00")
 _NO_VALUE = "—"
+FIELD_ALL_METERS = "all_meters"
 
 
 # ---------------------------------------------------------------------------
@@ -288,12 +297,26 @@ def _zone_form_values(zone: Dict[str, Any]) -> Dict[str, Any]:
     return values
 
 
+def _meter_type_selector() -> SelectSelector:
+    return SelectSelector(
+        SelectSelectorConfig(
+            options=list(METER_TYPES),
+            translation_key="meter_type",
+            mode=SelectSelectorMode.DROPDOWN,
+        )
+    )
+
+
 class RentFlowOptionsFlow(OptionsFlow):
     """Edit interval/timestamp settings and the zones."""
 
     def __init__(self) -> None:
         self._zones: Optional[List[Dict[str, Any]]] = None
         self._edit_zone_id: Optional[str] = None
+        # Zone validated in the zone form, waiting for the meter types step.
+        self._pending_zone: Optional[Dict[str, Any]] = None
+        # Field label in the meter types form -> meter entity_id.
+        self._meter_fields: Dict[str, str] = {}
 
     @property
     def _zone_list(self) -> List[Dict[str, Any]]:
@@ -356,14 +379,27 @@ class RentFlowOptionsFlow(OptionsFlow):
         if not meters:
             errors[ZONE_METERS] = "no_meters"
 
+        previous = self._find_zone(zone_id) if zone_id else None
+        old_types = (previous or {}).get(ZONE_METER_TYPES) or {}
         zone = {
             ZONE_ID: zone_id or uuid.uuid4().hex,
             ZONE_NAME: name,
             ZONE_SOURCE_ENTITY: str(user_input.get(ZONE_SOURCE_ENTITY, "")),
             ZONE_STATES: states,
             ZONE_METERS: meters,
+            ZONE_METER_TYPES: {
+                meter: old_types[meter] for meter in meters if meter in old_types
+            },
         }
         return zone, errors
+
+    def _meter_label(self, entity_id: str) -> str:
+        """Field label for one meter: its friendly name and entity id."""
+        state = self.hass.states.get(entity_id)
+        name = state.attributes.get("friendly_name") if state is not None else None
+        if not name or name == entity_id:
+            return entity_id
+        return f"{name} · {entity_id}"
 
     async def async_step_init(
         self, user_input: Optional[Dict[str, Any]] = None
@@ -376,14 +412,28 @@ class RentFlowOptionsFlow(OptionsFlow):
     async def async_step_settings(
         self, user_input: Optional[Dict[str, Any]] = None
     ) -> ConfigFlowResult:
+        errors: Dict[str, str] = {}
         if user_input is not None:
-            return self._save(
-                {
-                    CONF_INTERVAL: int(user_input[CONF_INTERVAL]),
-                    CONF_INCLUDE_TIMESTAMP: bool(user_input.get(CONF_INCLUDE_TIMESTAMP, False)),
-                }
-            )
-        options = self.config_entry.options
+            night_start = user_input.get(CONF_NIGHT_START) or DEFAULT_NIGHT_START
+            night_end = user_input.get(CONF_NIGHT_END) or DEFAULT_NIGHT_END
+            if parse_time_of_day(night_start) is None:
+                errors[CONF_NIGHT_START] = "invalid_time"
+            elif parse_time_of_day(night_end) is None:
+                errors[CONF_NIGHT_END] = "invalid_time"
+            elif parse_time_of_day(night_start) == parse_time_of_day(night_end):
+                errors["base"] = "night_empty"
+            else:
+                return self._save(
+                    {
+                        CONF_INTERVAL: int(user_input[CONF_INTERVAL]),
+                        CONF_INCLUDE_TIMESTAMP: bool(
+                            user_input.get(CONF_INCLUDE_TIMESTAMP, False)
+                        ),
+                        CONF_NIGHT_START: night_start,
+                        CONF_NIGHT_END: night_end,
+                    }
+                )
+        options = {**self.config_entry.options, **(user_input or {})}
         schema = vol.Schema(
             {
                 vol.Required(
@@ -404,9 +454,17 @@ class RentFlowOptionsFlow(OptionsFlow):
                         options.get(CONF_INCLUDE_TIMESTAMP, DEFAULT_INCLUDE_TIMESTAMP)
                     ),
                 ): BooleanSelector(),
+                vol.Required(
+                    CONF_NIGHT_START,
+                    default=options.get(CONF_NIGHT_START) or DEFAULT_NIGHT_START,
+                ): TimeSelector(),
+                vol.Required(
+                    CONF_NIGHT_END,
+                    default=options.get(CONF_NIGHT_END) or DEFAULT_NIGHT_END,
+                ): TimeSelector(),
             }
         )
-        return self.async_show_form(step_id="settings", data_schema=schema)
+        return self.async_show_form(step_id="settings", data_schema=schema, errors=errors)
 
     async def async_step_add_zone(
         self, user_input: Optional[Dict[str, Any]] = None
@@ -415,8 +473,8 @@ class RentFlowOptionsFlow(OptionsFlow):
         if user_input is not None:
             zone, errors = self._validate_zone(user_input, None)
             if not errors:
-                self._zone_list.append(zone)
-                return self._save()
+                self._pending_zone = zone
+                return await self.async_step_meter_types()
         values = user_input or {}
         return self.async_show_form(
             step_id="add_zone",
@@ -457,9 +515,8 @@ class RentFlowOptionsFlow(OptionsFlow):
         if user_input is not None:
             updated, errors = self._validate_zone(user_input, zone[ZONE_ID])
             if not errors:
-                zone.clear()
-                zone.update(updated)
-                return self._save()
+                self._pending_zone = updated
+                return await self.async_step_meter_types()
             values = user_input
         else:
             values = _zone_form_values(zone)
@@ -472,6 +529,56 @@ class RentFlowOptionsFlow(OptionsFlow):
                 "source_entity": values.get(ZONE_SOURCE_ENTITY) or _NO_VALUE,
                 "current_state": self._current_state_text(values.get(ZONE_SOURCE_ENTITY)),
             },
+        )
+
+    async def async_step_meter_types(
+        self, user_input: Optional[Dict[str, Any]] = None
+    ) -> ConfigFlowResult:
+        """Choose the metering type of every meter of the zone being saved."""
+        zone = self._pending_zone
+        if zone is None:
+            return self.async_abort(reason="zone_not_found")
+        meters: List[str] = zone[ZONE_METERS]
+        if user_input is None:
+            self._meter_fields = {self._meter_label(meter): meter for meter in meters}
+        errors: Dict[str, str] = {}
+        if user_input is not None:
+            for_all = user_input.get(FIELD_ALL_METERS)
+            chosen: Dict[str, str] = {}
+            for label, meter in self._meter_fields.items():
+                value = user_input.get(label) or for_all
+                if value in METER_TYPES:
+                    chosen[meter] = value
+            if len(chosen) < len(meters):
+                errors["base"] = "meter_type_required"
+            else:
+                zone[ZONE_METER_TYPES] = chosen
+                existing = self._find_zone(zone[ZONE_ID])
+                if existing is None:
+                    self._zone_list.append(zone)
+                else:
+                    existing.clear()
+                    existing.update(zone)
+                self._pending_zone = None
+                return self._save()
+
+        fields: Dict[Any, Any] = {vol.Optional(FIELD_ALL_METERS): _meter_type_selector()}
+        for label in self._meter_fields:
+            fields[vol.Optional(label)] = _meter_type_selector()
+        if user_input is not None:
+            suggested = {key: value for key, value in user_input.items() if value}
+        else:
+            types = zone.get(ZONE_METER_TYPES) or {}
+            suggested = {
+                label: types[meter]
+                for label, meter in self._meter_fields.items()
+                if meter in types
+            }
+        return self.async_show_form(
+            step_id="meter_types",
+            data_schema=self.add_suggested_values_to_schema(vol.Schema(fields), suggested),
+            errors=errors,
+            description_placeholders={"zone_name": zone[ZONE_NAME]},
         )
 
     async def async_step_remove_zone(

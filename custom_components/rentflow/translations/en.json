@@ -64,27 +64,31 @@
         "title": "RentFlow settings",
         "menu_options": {
           "settings": "Sending settings",
-          "add_zone": "Add zone",
-          "edit_zone": "Edit zone",
-          "remove_zone": "Remove zone"
+          "add_zone": "Add group",
+          "edit_zone": "Edit group",
+          "remove_zone": "Remove group"
         }
       },
       "settings": {
         "title": "Sending settings",
         "data": {
           "interval": "Send interval",
-          "include_timestamp": "Add timestamp to messages"
+          "include_timestamp": "Add timestamp to messages",
+          "night_start": "Night starts at",
+          "night_end": "Night ends at"
         },
         "data_description": {
           "interval": "How often meter readings are sent, in seconds (15-3600).",
-          "include_timestamp": "Adds a UTC \"timestamp\" field to every message. Leave off unless RentFlow asked for it."
+          "include_timestamp": "Adds a UTC \"timestamp\" field to every message. Leave off unless RentFlow asked for it.",
+          "night_start": "Private two-zone meters send NIGHT from this time (Home Assistant time zone). Default 23:00.",
+          "night_end": "…and DAY from this time. Default 07:00."
         }
       },
       "add_zone": {
-        "title": "Add zone",
-        "description": "A zone is a group of meters powered from the same source. Pick the entity that shows the power source and type its states exactly as Home Assistant shows them (Developer tools → States); copy and paste the text. Letter case and surrounding spaces are ignored.\n\nCurrent state of {source_entity}: `{current_state}`",
+        "title": "Add group",
+        "description": "A group is a set of meters powered from the same source (for example one inverter). On the next step you choose the metering type of every meter. Pick the entity that shows the power source and type its states exactly as Home Assistant shows them (Developer tools → States); copy and paste the text. Letter case and surrounding spaces are ignored.\n\nCurrent state of {source_entity}: `{current_state}`",
         "data": {
-          "name": "Zone name",
+          "name": "Group name",
           "source_entity": "Power source entity",
           "grid_states": "States meaning GRID",
           "generator_states": "States meaning GENERATOR",
@@ -94,23 +98,23 @@
         "data_description": {
           "name": "For example the building or the floor.",
           "source_entity": "Any entity whose state shows where power comes from, e.g. the inverter's grid connection status.",
-          "grid_states": "Exact state text(s) when the zone is powered from the utility grid.",
-          "generator_states": "Exact state text(s) when the zone is powered from a generator.",
-          "battery_states": "Exact state text(s) when the zone runs on batteries (off-grid).",
-          "meters": "Cumulative energy sensors (kWh) of the breakers in this zone."
+          "grid_states": "Exact state text(s) when the group is powered from the utility grid.",
+          "generator_states": "Exact state text(s) when the group is powered from a generator.",
+          "battery_states": "Exact state text(s) when the group runs on batteries (off-grid).",
+          "meters": "Cumulative energy sensors (kWh) of the breakers in this group."
         }
       },
       "edit_zone": {
-        "title": "Edit zone",
+        "title": "Edit group",
         "data": {
-          "zone": "Zone"
+          "zone": "Group"
         }
       },
       "edit_zone_form": {
-        "title": "Edit zone {zone_name}",
+        "title": "Edit group {group_name}",
         "description": "Type the source states exactly as Home Assistant shows them (Developer tools → States); copy and paste the text. Letter case and surrounding spaces are ignored.\n\nCurrent state of {source_entity}: `{current_state}`",
         "data": {
-          "name": "Zone name",
+          "name": "Group name",
           "source_entity": "Power source entity",
           "grid_states": "States meaning GRID",
           "generator_states": "States meaning GENERATOR",
@@ -120,30 +124,43 @@
         "data_description": {
           "name": "For example the building or the floor.",
           "source_entity": "Any entity whose state shows where power comes from, e.g. the inverter's grid connection status.",
-          "grid_states": "Exact state text(s) when the zone is powered from the utility grid.",
-          "generator_states": "Exact state text(s) when the zone is powered from a generator.",
-          "battery_states": "Exact state text(s) when the zone runs on batteries (off-grid).",
-          "meters": "Cumulative energy sensors (kWh) of the breakers in this zone."
+          "grid_states": "Exact state text(s) when the group is powered from the utility grid.",
+          "generator_states": "Exact state text(s) when the group is powered from a generator.",
+          "battery_states": "Exact state text(s) when the group runs on batteries (off-grid).",
+          "meters": "Cumulative energy sensors (kWh) of the breakers in this group."
         }
       },
       "remove_zone": {
-        "title": "Remove zone",
-        "description": "The zone's meters stop being sent to RentFlow.",
+        "title": "Remove group",
+        "description": "The group's meters stop being sent to RentFlow.",
         "data": {
-          "zone": "Zone"
+          "zone": "Group"
+        }
+      },
+      "meter_types": {
+        "title": "Metering type: {zone_name}",
+        "description": "Choose the metering type of every meter. It decides what is sent as power_source:\n\n- any one-zone: GRID\n- private two-zone: DAY / NIGHT (by the night hours in Sending settings)\n- commercial two-zone: GRID / BATT (BATT also while on the generator)\n- commercial three-zone: GRID / BATT / GEN\n\n\"All meters\" fills every meter left empty.",
+        "data": {
+          "all_meters": "All meters"
+        },
+        "data_description": {
+          "all_meters": "Optional. Applied to every meter whose own field is empty."
         }
       }
     },
     "error": {
-      "name_required": "Enter a zone name.",
-      "name_exists": "A zone with this name already exists.",
+      "name_required": "Enter a group name.",
+      "name_exists": "A group with this name already exists.",
       "no_states": "Enter at least one source state.",
       "reserved_state": "\"unavailable\" and \"unknown\" cannot be mapped: they mean the source is not known.",
       "state_overlap": "The same state is listed under more than one power source.",
-      "no_meters": "Select at least one energy meter."
+      "no_meters": "Select at least one energy meter.",
+      "meter_type_required": "Choose a metering type for every meter, or fill in \"All meters\".",
+      "invalid_time": "Enter a time as HH:MM.",
+      "night_empty": "The night start and end must differ."
     },
     "abort": {
-      "zone_not_found": "This zone no longer exists."
+      "zone_not_found": "This group no longer exists."
     }
   },
   "entity": {
@@ -162,14 +179,25 @@
         "name": "Messages last cycle"
       },
       "zone_source": {
-        "name": "Power source {zone_name}"
+        "name": "Power source {group_name}"
       }
     }
   },
   "issues": {
     "source_unknown": {
-      "title": "RentFlow: power source of zone {zone} is unknown",
-      "description": "For more than 10 minutes the state `{state}` of {entity} has matched none of the states configured for zone {zone}. Meter readings of this zone are not sent to RentFlow until it matches again.\n\nCheck that the entity is available, then open the RentFlow integration options, edit zone {zone} and add this state under the right power source."
+      "title": "RentFlow: power source of group {group} is unknown",
+      "description": "For more than 10 minutes the state `{state}` of {entity} has matched none of the states configured for group {zone}. Commercial two- and three-zone meters of this group are not sent to RentFlow until it matches again; one-zone and private meters are still sent.\n\nCheck that the entity is available, then open the RentFlow integration options, edit group {zone} and add this state under the right power source."
+    }
+  },
+  "selector": {
+    "meter_type": {
+      "options": {
+        "private_1": "Private, one-zone (GRID)",
+        "private_2": "Private, two-zone (DAY / NIGHT)",
+        "commercial_1": "Commercial, one-zone (GRID)",
+        "commercial_2": "Commercial, two-zone (GRID / BATT)",
+        "commercial_3": "Commercial, three-zone (GRID / BATT / GEN)"
+      }
     }
   }
 }

@@ -22,6 +22,8 @@ DEFAULT_USE_TLS = True
 CONF_INTERVAL = "interval"
 CONF_INCLUDE_TIMESTAMP = "include_timestamp"
 CONF_ZONES = "zones"
+CONF_NIGHT_START = "night_start"
+CONF_NIGHT_END = "night_end"
 
 DEFAULT_INTERVAL = 60
 MIN_INTERVAL = 15
@@ -34,6 +36,8 @@ ZONE_NAME = "name"
 ZONE_SOURCE_ENTITY = "source_entity"
 ZONE_STATES = "states"
 ZONE_METERS = "meters"
+# {meter entity_id: metering type}, see core.METER_TYPES
+ZONE_METER_TYPES = "meter_types"
 
 # Zone form fields
 FIELD_GRID_STATES = "grid_states"

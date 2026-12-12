@@ -16,6 +16,50 @@ SOURCE_GENERATOR = "GENERATOR"
 SOURCE_BATTERY = "BATTERY"
 SOURCES = (SOURCE_GRID, SOURCE_GENERATOR, SOURCE_BATTERY)
 
+# Values sent as ``power_source``. They depend on the meter's metering type.
+PAYLOAD_GRID = "GRID"
+PAYLOAD_DAY = "DAY"
+PAYLOAD_NIGHT = "NIGHT"
+PAYLOAD_BATT = "BATT"
+PAYLOAD_GEN = "GEN"
+PAYLOAD_SOURCES = (PAYLOAD_GRID, PAYLOAD_DAY, PAYLOAD_NIGHT, PAYLOAD_BATT, PAYLOAD_GEN)
+
+# Metering type of a meter: commercial or private, and the number of tariff
+# zones. Stored as one string per meter.
+METER_PRIVATE_1 = "private_1"
+METER_PRIVATE_2 = "private_2"
+METER_COMMERCIAL_1 = "commercial_1"
+METER_COMMERCIAL_2 = "commercial_2"
+METER_COMMERCIAL_3 = "commercial_3"
+METER_TYPES = (
+    METER_PRIVATE_1,
+    METER_PRIVATE_2,
+    METER_COMMERCIAL_1,
+    METER_COMMERCIAL_2,
+    METER_COMMERCIAL_3,
+)
+# Used for a meter that has no metering type saved yet.
+DEFAULT_METER_TYPE = METER_COMMERCIAL_3
+
+# Detected power source -> value sent, for meters that depend on the source.
+_SOURCE_PAYLOADS = {
+    METER_COMMERCIAL_2: {
+        SOURCE_GRID: PAYLOAD_GRID,
+        SOURCE_BATTERY: PAYLOAD_BATT,
+        # Commercial two-zone is used on sites without a generator. Should the
+        # source still report a generator, count it as not-grid power.
+        SOURCE_GENERATOR: PAYLOAD_BATT,
+    },
+    METER_COMMERCIAL_3: {
+        SOURCE_GRID: PAYLOAD_GRID,
+        SOURCE_BATTERY: PAYLOAD_BATT,
+        SOURCE_GENERATOR: PAYLOAD_GEN,
+    },
+}
+
+DEFAULT_NIGHT_START = "23:00:00"
+DEFAULT_NIGHT_END = "07:00:00"
+
 # Home Assistant states that never carry information about the power source.
 # They never match a mapping, even if a user typed them in.
 UNMATCHABLE_STATES = ("unavailable", "unknown")
@@ -80,6 +124,78 @@ def find_overlaps(mapping: Mapping[str, Sequence[str]]) -> List[str]:
                 reported.add(key)
                 overlaps.append(spelling)
     return overlaps
+
+
+def meter_needs_source(meter_type: Any) -> bool:
+    """True when the value sent for this metering type depends on the source."""
+    return normalize_meter_type(meter_type) in _SOURCE_PAYLOADS
+
+
+def normalize_meter_type(meter_type: Any) -> str:
+    """Return a known metering type; unknown or missing -> the default."""
+    return meter_type if meter_type in METER_TYPES else DEFAULT_METER_TYPE
+
+
+def resolve_power_source(
+    meter_type: Any, source: Optional[str], is_night: bool
+) -> Optional[str]:
+    """Return the ``power_source`` value to send for one meter.
+
+    - any one-zone meter: always GRID;
+    - private two-zone: NIGHT during the night hours, otherwise DAY;
+    - commercial two-zone: GRID on the grid, BATT on batteries or generator;
+    - commercial three-zone: GRID / BATT / GEN.
+
+    Returns None when the value depends on the detected source and the source
+    is not known: the meter must then be skipped.
+    """
+    meter_type = normalize_meter_type(meter_type)
+    if meter_type in (METER_PRIVATE_1, METER_COMMERCIAL_1):
+        return PAYLOAD_GRID
+    if meter_type == METER_PRIVATE_2:
+        return PAYLOAD_NIGHT if is_night else PAYLOAD_DAY
+    if source is None:
+        return None
+    return _SOURCE_PAYLOADS[meter_type].get(source)
+
+
+def parse_time_of_day(value: Any) -> Optional[int]:
+    """Parse ``HH:MM`` or ``HH:MM:SS`` into seconds since midnight."""
+    if not isinstance(value, str):
+        return None
+    parts = value.strip().split(":")
+    if len(parts) not in (2, 3):
+        return None
+    try:
+        numbers = [int(part) for part in parts]
+    except ValueError:
+        return None
+    if len(numbers) == 2:
+        numbers.append(0)
+    hours, minutes, seconds = numbers
+    if not (0 <= hours < 24 and 0 <= minutes < 60 and 0 <= seconds < 60):
+        return None
+    return hours * 3600 + minutes * 60 + seconds
+
+
+def is_night_time(local_time: Any, night_start: Any, night_end: Any) -> bool:
+    """True when ``local_time`` (a datetime or time) falls in the night hours.
+
+    The night starts at ``night_start`` (inclusive) and ends at ``night_end``
+    (exclusive) and may cross midnight. Invalid settings fall back to the
+    defaults 23:00-07:00; equal start and end mean there is no night.
+    """
+    start = parse_time_of_day(night_start)
+    end = parse_time_of_day(night_end)
+    if start is None or end is None:
+        start = parse_time_of_day(DEFAULT_NIGHT_START)
+        end = parse_time_of_day(DEFAULT_NIGHT_END)
+    now = local_time.hour * 3600 + local_time.minute * 60 + local_time.second
+    if start == end:
+        return False
+    if start < end:
+        return start <= now < end
+    return now >= start or now < end
 
 
 def parse_energy(state: Any) -> Optional[float]:
@@ -168,7 +284,7 @@ def build_payload(
     timestamp: Optional[datetime] = None,
 ) -> Dict[str, Any]:
     """Build the message payload (key order is part of the contract)."""
-    if power_source not in SOURCES:
+    if power_source not in PAYLOAD_SOURCES:
         raise ValueError(f"Unknown power source: {power_source!r}")
     payload: Dict[str, Any] = {
         "hardware_id": hardware_id,
@@ -187,8 +303,10 @@ class ZoneInput:
     name: str
     source_state: Optional[str]
     mapping: Mapping[str, Sequence[str]]
-    # (hardware_id, energy_state) per meter, in configuration order.
-    meters: Sequence[Tuple[str, Optional[str]]]
+    # (hardware_id, energy_state) or (hardware_id, energy_state, meter_type)
+    # per meter, in configuration order. A missing meter type means the
+    # default (commercial three-zone).
+    meters: Sequence[Tuple[Any, ...]]
     zone_id: str = ""
 
 
@@ -200,6 +318,9 @@ class ZoneResult:
     zone_id: str
     source_state: Optional[str]
     power_source: Optional[str]
+    # True when at least one meter of the zone needs the detected source
+    # (commercial two- or three-zone). Only then is an unknown source a problem.
+    needs_source: bool = True
 
 
 @dataclass
@@ -222,12 +343,18 @@ class CyclePlan:
 
 
 def plan_cycle(
-    zones: Sequence[ZoneInput], now: Optional[datetime] = None
+    zones: Sequence[ZoneInput],
+    now: Optional[datetime] = None,
+    is_night: bool = False,
 ) -> CyclePlan:
     """Decide which messages to publish in one cycle.
 
     ``now`` is put into every payload as ``timestamp`` when given; pass None to
-    leave the timestamp out.
+    leave the timestamp out. ``is_night`` selects NIGHT instead of DAY for
+    private two-zone meters.
+
+    One-zone and private two-zone meters do not depend on the power source,
+    so they are sent even when the zone's source is unknown.
 
     A hardware id that appears more than once (in the same or another zone) is
     owned by its first occurrence in configuration order; every later
@@ -238,15 +365,20 @@ def plan_cycle(
     claimed = set()
     for zone in zones:
         source = map_source(zone.source_state, zone.mapping)
+        meters = [
+            (meter[0], meter[1], meter[2] if len(meter) > 2 else None)
+            for meter in zone.meters
+        ]
         plan.zones.append(
             ZoneResult(
                 name=zone.name,
                 zone_id=zone.zone_id,
                 source_state=zone.source_state,
                 power_source=source,
+                needs_source=any(meter_needs_source(m[2]) for m in meters),
             )
         )
-        for hardware_id, energy_state in zone.meters:
+        for hardware_id, energy_state, meter_type in meters:
             if not validate_hardware_id(hardware_id):
                 plan.skipped.append(
                     SkippedMeter(
@@ -260,7 +392,8 @@ def plan_cycle(
                 )
                 continue
             claimed.add(hardware_id)
-            if source is None:
+            power_source = resolve_power_source(meter_type, source, is_night)
+            if power_source is None:
                 plan.skipped.append(
                     SkippedMeter(zone.name, hardware_id, SKIP_NO_SOURCE, energy_state)
                 )
@@ -273,5 +406,5 @@ def plan_cycle(
                     )
                 )
                 continue
-            plan.payloads.append(build_payload(hardware_id, source, energy, now))
+            plan.payloads.append(build_payload(hardware_id, power_source, energy, now))
     return plan
