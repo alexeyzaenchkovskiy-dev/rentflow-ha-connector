@@ -43,6 +43,20 @@ class MapSourceTest(unittest.TestCase):
         # casefold, not just lower(): German sharp s.
         self.assertEqual(core.map_source("STRASSE", {"GRID": ["straße"]}), "GRID")
 
+    def test_cyrillic_and_latin_lookalikes(self):
+        # "Off-Grid" typed with a Cyrillic О, "Grid-Tied" with Cyrillic і and е.
+        self.assertEqual(core.map_source("Оff-Grid", DEYE_MAPPING), "BATTERY")
+        self.assertEqual(
+            core.map_source("Grіd-Tiеd (Utility Grid)", DEYE_MAPPING), "GRID"
+        )
+        # Cyrillic states work as typed, in any case.
+        mapping = {"GRID": ["Мережа"], "BATTERY": ["Батарея"]}
+        self.assertEqual(core.map_source("мережа", mapping), "GRID")
+        self.assertEqual(core.map_source(" БАТАРЕЯ ", mapping), "BATTERY")
+        self.assertIsNone(core.map_source("Генератор", mapping))
+        self.assertEqual(core.normalize_state("Офіс 1"), core.normalize_state("Oфic 1"))
+        self.assertNotEqual(core.normalize_state("Офіс 1"), core.normalize_state("Офіс 2"))
+
     def test_multiple_states_per_source(self):
         mapping = {"GRID": ["on", "grid"], "BATTERY": ["off"]}
         self.assertEqual(core.map_source("grid", mapping), "GRID")
@@ -163,6 +177,10 @@ class EnergyToKwhTest(unittest.TestCase):
 
 
 class HardwareIdTest(unittest.TestCase):
+    def test_cyrillic_hardware_id_is_valid(self):
+        self.assertTrue(core.validate_hardware_id("Офіс 1 · QF-1-1"))
+        self.assertEqual(core.build_topic("user/rentflow", "Офіс 1"), "user/rentflow/Офіс 1")
+
     def test_valid(self):
         for hid in ("breaker_1", "Квартира 5", "a", "x" * 128, "meter-01.A"):
             with self.subTest(hid=hid):

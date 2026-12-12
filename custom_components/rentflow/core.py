@@ -113,9 +113,38 @@ SKIP_NO_SOURCE = "no_source"
 SKIP_INVALID_ENERGY = "invalid_energy"
 
 
+# Cyrillic letters that look like Latin ones (after casefold). Names and
+# states typed on a Ukrainian keyboard often mix them ("Оff-Grid" with a
+# Cyrillic О), so they compare as the same letter.
+_LOOKALIKES = str.maketrans(
+    {
+        "а": "a",
+        "в": "b",
+        "е": "e",
+        "к": "k",
+        "м": "m",
+        "н": "h",
+        "о": "o",
+        "р": "p",
+        "с": "c",
+        "т": "t",
+        "у": "y",
+        "х": "x",
+        "і": "i",
+        "ј": "j",
+        "ѕ": "s",
+    }
+)
+
+
 def normalize_state(state: Any) -> str:
-    """Normalise a state string for comparison (strip + casefold)."""
-    return str(state).strip().casefold()
+    """Normalise a name or state for comparison.
+
+    Strips surrounding spaces, ignores letter case and treats Cyrillic
+    letters that look like Latin ones as the same letter, so "Off-Grid"
+    typed with a Cyrillic "О" still matches.
+    """
+    return str(state).strip().casefold().translate(_LOOKALIKES)
 
 
 def map_source(
