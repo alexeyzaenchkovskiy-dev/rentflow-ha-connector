@@ -16,6 +16,90 @@ SOURCE_GENERATOR = "GENERATOR"
 SOURCE_BATTERY = "BATTERY"
 SOURCES = (SOURCE_GRID, SOURCE_GENERATOR, SOURCE_BATTERY)
 
+# RentFlow's ``power_source`` values are exactly SOURCES (GRID / GENERATOR /
+# BATTERY): RentFlow splits consumption into tariff zones on its own side.
+
+# Tariff zones the connector counts for its own use in Home Assistant.
+ZONE_GRID = "GRID"
+ZONE_BATTERY = "BATTERY"
+ZONE_GENERATOR = "GENERATOR"
+ZONE_DAY = "DAY"
+ZONE_NIGHT = "NIGHT"
+# Internal key for one-zone meters (no zone sensors, only the total).
+ZONE_TOTAL = "TOTAL"
+
+# Metering type of a meter: commercial or private, and the number of tariff
+# zones. Stored as one string per meter.
+METER_PRIVATE_1 = "private_1"
+METER_PRIVATE_2 = "private_2"
+METER_COMMERCIAL_1 = "commercial_1"
+METER_COMMERCIAL_2 = "commercial_2"
+METER_COMMERCIAL_3 = "commercial_3"
+METER_TYPES = (
+    METER_PRIVATE_1,
+    METER_PRIVATE_2,
+    METER_COMMERCIAL_1,
+    METER_COMMERCIAL_2,
+    METER_COMMERCIAL_3,
+)
+# Used for a meter that has no metering type saved yet.
+DEFAULT_METER_TYPE = METER_COMMERCIAL_3
+
+# Tariff zones counted per metering type. One-zone meters need no split.
+METER_ZONES: Dict[str, Tuple[str, ...]] = {
+    METER_PRIVATE_1: (),
+    METER_PRIVATE_2: (ZONE_DAY, ZONE_NIGHT),
+    METER_COMMERCIAL_1: (),
+    METER_COMMERCIAL_2: (ZONE_GRID, ZONE_BATTERY),
+    METER_COMMERCIAL_3: (ZONE_GRID, ZONE_BATTERY, ZONE_GENERATOR),
+}
+
+# Where a group's power source comes from.
+SOURCE_KIND_SOLARMAN = "solarman"  # local Solarman integration (main case)
+SOURCE_KIND_DEYECLOUD = "deyecloud"  # Deye Cloud integration (exception)
+SOURCE_KIND_MANUAL = "manual"  # any entity, states typed by the user
+SOURCE_KIND_NONE = "none"  # no inverter: only source-independent types
+SOURCE_KINDS = (
+    SOURCE_KIND_SOLARMAN,
+    SOURCE_KIND_DEYECLOUD,
+    SOURCE_KIND_MANUAL,
+    SOURCE_KIND_NONE,
+)
+
+# States of the auto-detected status entities, per integration.
+KNOWN_SOURCE_STATES: Dict[str, Dict[str, List[str]]] = {
+    # Solarman "Device Relay" (Deye hybrid inverters). The relay state names
+    # what is connected: the inverter alone means off-grid (batteries).
+    SOURCE_KIND_SOLARMAN: {
+        SOURCE_GRID: ["Grid", "Inverter-Grid"],
+        SOURCE_GENERATOR: ["Generator", "Inverter-Gen"],
+        SOURCE_BATTERY: ["Inverter"],
+    },
+    # Deye Cloud "STSGridConnectionStatus".
+    SOURCE_KIND_DEYECLOUD: {
+        SOURCE_GRID: ["Grid-Tied (Utility Grid)"],
+        SOURCE_GENERATOR: ["Grid-Tied (Generator)"],
+        SOURCE_BATTERY: ["Off-Grid"],
+    },
+}
+
+
+def allowed_meter_types(has_source: bool, has_generator: bool) -> List[str]:
+    """Metering types that make sense for a group's equipment.
+
+    Without an inverter only source-independent types are offered. A site
+    without a generator gets commercial two-zone (GRID / BATTERY); a site with a
+    generator gets commercial three-zone (GRID / BATTERY / GENERATOR) instead.
+    """
+    types = [METER_PRIVATE_1, METER_PRIVATE_2, METER_COMMERCIAL_1]
+    if has_source:
+        types.append(METER_COMMERCIAL_3 if has_generator else METER_COMMERCIAL_2)
+    return types
+
+
+DEFAULT_NIGHT_START = "23:00:00"
+DEFAULT_NIGHT_END = "07:00:00"
+
 # Home Assistant states that never carry information about the power source.
 # They never match a mapping, even if a user typed them in.
 UNMATCHABLE_STATES = ("unavailable", "unknown")
@@ -80,6 +164,137 @@ def find_overlaps(mapping: Mapping[str, Sequence[str]]) -> List[str]:
                 reported.add(key)
                 overlaps.append(spelling)
     return overlaps
+
+
+def normalize_meter_type(meter_type: Any) -> str:
+    """Return a known metering type; unknown or missing -> the default."""
+    return meter_type if meter_type in METER_TYPES else DEFAULT_METER_TYPE
+
+
+def meter_zones(meter_type: Any) -> Tuple[str, ...]:
+    """Tariff zones counted for a metering type (empty for one-zone)."""
+    return METER_ZONES[normalize_meter_type(meter_type)]
+
+
+def local_zone(meter_type: Any, source: Optional[str], is_night: bool) -> Optional[str]:
+    """Tariff zone the current consumption of a meter belongs to.
+
+    - one-zone meters: TOTAL (nothing to split, only the monthly total);
+    - private two-zone: NIGHT during the night hours, otherwise DAY;
+    - commercial two-zone: GRID on the grid, BATTERY on batteries (the site
+      has no generator; a reported generator also counts as BATTERY);
+    - commercial three-zone: GRID / BATTERY / GENERATOR.
+
+    Also None when the zone depends on the source and the source is unknown.
+    """
+    meter_type = normalize_meter_type(meter_type)
+    if meter_type == METER_PRIVATE_2:
+        return ZONE_NIGHT if is_night else ZONE_DAY
+    if meter_type == METER_COMMERCIAL_3:
+        return {
+            SOURCE_GRID: ZONE_GRID,
+            SOURCE_BATTERY: ZONE_BATTERY,
+            SOURCE_GENERATOR: ZONE_GENERATOR,
+        }.get(source or "")
+    if meter_type == METER_COMMERCIAL_2:
+        return {
+            SOURCE_GRID: ZONE_GRID,
+            SOURCE_BATTERY: ZONE_BATTERY,
+            SOURCE_GENERATOR: ZONE_BATTERY,
+        }.get(source or "")
+    return ZONE_TOTAL
+
+
+def period_key(local_time: Any) -> str:
+    """Billing period of a local datetime: the calendar month, ``YYYY-MM``."""
+    return f"{local_time.year:04d}-{local_time.month:02d}"
+
+
+def roll_period(account: Dict[str, Any], period: str) -> bool:
+    """Start a new period when ``period`` differs from the account's.
+
+    The finished period's totals move to ``last_period`` (like a monthly
+    utility meter); the reading baseline is kept, so nothing is lost at the
+    boundary. Returns True when a new period started.
+    """
+    current = account.get("period")
+    if current == period:
+        return False
+    if current is not None:
+        account["last_period"] = dict(account.get("totals") or {})
+        account["totals"] = {}
+    account["period"] = period
+    return True
+
+
+def accumulate(
+    account: Dict[str, Any], energy: Optional[float], zone: Optional[str]
+) -> float:
+    """Add the consumption since the last reading to ``zone`` of ``account``.
+
+    ``account`` holds ``{"last": float | None, "totals": {zone: kWh}}`` (plus
+    the period keys of :func:`roll_period`) and is changed in place. Returns the kWh added. Rules, so that nothing is
+    invented and nothing is lost:
+
+    - no valid reading: nothing changes;
+    - first reading: it only becomes the baseline;
+    - the reading went down (meter replaced or reset): new baseline, no
+      consumption is counted;
+    - zone unknown (source unknown): the baseline stays, so the consumption
+      is counted in the next known zone.
+    """
+    if energy is None:
+        return 0.0
+    totals = account.setdefault("totals", {})
+    last = account.get("last")
+    if last is None or energy < last:
+        account["last"] = energy
+        return 0.0
+    if zone is None:
+        return 0.0
+    delta = round(energy - last, 6)
+    totals[zone] = round(float(totals.get(zone, 0.0)) + delta, 6)
+    account["last"] = energy
+    return delta
+
+
+def parse_time_of_day(value: Any) -> Optional[int]:
+    """Parse ``HH:MM`` or ``HH:MM:SS`` into seconds since midnight."""
+    if not isinstance(value, str):
+        return None
+    parts = value.strip().split(":")
+    if len(parts) not in (2, 3):
+        return None
+    try:
+        numbers = [int(part) for part in parts]
+    except ValueError:
+        return None
+    if len(numbers) == 2:
+        numbers.append(0)
+    hours, minutes, seconds = numbers
+    if not (0 <= hours < 24 and 0 <= minutes < 60 and 0 <= seconds < 60):
+        return None
+    return hours * 3600 + minutes * 60 + seconds
+
+
+def is_night_time(local_time: Any, night_start: Any, night_end: Any) -> bool:
+    """True when ``local_time`` (a datetime or time) falls in the night hours.
+
+    The night starts at ``night_start`` (inclusive) and ends at ``night_end``
+    (exclusive) and may cross midnight. Invalid settings fall back to the
+    defaults 23:00-07:00; equal start and end mean there is no night.
+    """
+    start = parse_time_of_day(night_start)
+    end = parse_time_of_day(night_end)
+    if start is None or end is None:
+        start = parse_time_of_day(DEFAULT_NIGHT_START)
+        end = parse_time_of_day(DEFAULT_NIGHT_END)
+    now = local_time.hour * 3600 + local_time.minute * 60 + local_time.second
+    if start == end:
+        return False
+    if start < end:
+        return start <= now < end
+    return now >= start or now < end
 
 
 def parse_energy(state: Any) -> Optional[float]:
@@ -187,9 +402,13 @@ class ZoneInput:
     name: str
     source_state: Optional[str]
     mapping: Mapping[str, Sequence[str]]
-    # (hardware_id, energy_state) per meter, in configuration order.
-    meters: Sequence[Tuple[str, Optional[str]]]
+    # (hardware_id, energy_state) or (hardware_id, energy_state, meter_type)
+    # per meter, in configuration order. A missing meter type means the
+    # default (commercial three-zone).
+    meters: Sequence[Tuple[Any, ...]]
     zone_id: str = ""
+    # False for a group without an inverter: its meters are sent as GRID.
+    has_source: bool = True
 
 
 @dataclass
@@ -200,6 +419,8 @@ class ZoneResult:
     zone_id: str
     source_state: Optional[str]
     power_source: Optional[str]
+    # False for a group without an inverter: an unknown source is no problem.
+    needs_source: bool = True
 
 
 @dataclass
@@ -229,6 +450,11 @@ def plan_cycle(
     ``now`` is put into every payload as ``timestamp`` when given; pass None to
     leave the timestamp out.
 
+    Every meter is sent with the actual power source of its group, whatever
+    its metering type: RentFlow splits the zones itself. A group without an
+    inverter sends GRID. While a group's source is unknown its meters are
+    skipped. The metering type (third tuple item) is not used here.
+
     A hardware id that appears more than once (in the same or another zone) is
     owned by its first occurrence in configuration order; every later
     occurrence is skipped as ``duplicate`` even when the first one could not be
@@ -244,9 +470,12 @@ def plan_cycle(
                 zone_id=zone.zone_id,
                 source_state=zone.source_state,
                 power_source=source,
+                needs_source=zone.has_source,
             )
         )
-        for hardware_id, energy_state in zone.meters:
+        power_source = source if zone.has_source else SOURCE_GRID
+        for meter in zone.meters:
+            hardware_id, energy_state = meter[0], meter[1]
             if not validate_hardware_id(hardware_id):
                 plan.skipped.append(
                     SkippedMeter(
@@ -260,7 +489,7 @@ def plan_cycle(
                 )
                 continue
             claimed.add(hardware_id)
-            if source is None:
+            if power_source is None:
                 plan.skipped.append(
                     SkippedMeter(zone.name, hardware_id, SKIP_NO_SOURCE, energy_state)
                 )
@@ -273,5 +502,5 @@ def plan_cycle(
                     )
                 )
                 continue
-            plan.payloads.append(build_payload(hardware_id, source, energy, now))
+            plan.payloads.append(build_payload(hardware_id, power_source, energy, now))
     return plan
