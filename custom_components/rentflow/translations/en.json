@@ -192,7 +192,7 @@
         "name": "Messages last cycle"
       },
       "zone_source": {
-        "name": "Power source {group_name}"
+        "name": "Power source {zone_name}"
       },
       "meter_zone": {
         "name": "{meter} {zone}"
@@ -204,7 +204,7 @@
   },
   "issues": {
     "source_unknown": {
-      "title": "RentFlow: power source of group {group} is unknown",
+      "title": "RentFlow: power source of group {zone} is unknown",
       "description": "For more than 10 minutes the state `{state}` of {entity} has matched none of the states configured for group {zone}. Meter readings of this group are not sent to RentFlow until it matches again.\n\nCheck that the entity is available, then open the RentFlow integration options, edit group {zone} and add this state under the right power source."
     }
   },
