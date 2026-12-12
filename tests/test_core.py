@@ -583,5 +583,32 @@ class PlanCycleRentFlowSourceTest(unittest.TestCase):
         self.assertEqual(plan.skipped, [])
 
 
+class TranslationsTest(unittest.TestCase):
+    """Every translation must use the same placeholders as strings.json."""
+
+    def _strings(self, data, prefix=""):
+        for key, value in data.items():
+            path = f"{prefix}.{key}" if prefix else key
+            if isinstance(value, dict):
+                yield from self._strings(value, path)
+            else:
+                yield path, value
+
+    def test_placeholders_match(self):
+        import re
+
+        base = _CORE_PATH.parent
+        reference = dict(self._strings(json.loads((base / "strings.json").read_text("utf-8"))))
+        for path in sorted((base / "translations").glob("*.json")):
+            other = dict(self._strings(json.loads(path.read_text("utf-8"))))
+            self.assertEqual(set(other), set(reference), path.name)
+            for key, text in reference.items():
+                with self.subTest(file=path.name, key=key):
+                    self.assertEqual(
+                        set(re.findall(r"{(\w+)}", other[key])),
+                        set(re.findall(r"{(\w+)}", text)),
+                    )
+
+
 if __name__ == "__main__":
     unittest.main()
