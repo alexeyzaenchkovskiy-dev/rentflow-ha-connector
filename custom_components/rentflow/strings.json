@@ -120,8 +120,8 @@
         "data": {
           "source_entity": "Power source entity",
           "grid_states": "States meaning grid (GRID)",
-          "generator_states": "States meaning generator (GEN)",
-          "battery_states": "States meaning batteries (BATT)"
+          "generator_states": "States meaning generator (GENERATOR)",
+          "battery_states": "States meaning batteries (BATTERY)"
         },
         "data_description": {
           "source_entity": "Any entity whose state shows where power comes from, e.g. the inverter's grid connection status.",
@@ -138,13 +138,13 @@
           "meters": "Energy meters"
         },
         "data_description": {
-          "has_generator": "Filled in from the inverter where it reports generator energy. With a generator, commercial meters are three-zone (GRID / BATT / GEN); without one, two-zone (GRID / BATT).",
+          "has_generator": "Filled in from the inverter where it reports generator energy. With a generator, commercial meters are three-zone (GRID / BATTERY / GENERATOR); without one, two-zone (GRID / BATTERY).",
           "meters": "Cumulative energy sensors (kWh) of the breakers in this group."
         }
       },
       "meter_types": {
         "title": "Metering type: {zone_name}",
-        "description": "Choose the metering type of every meter. Only types that fit the group's equipment are listed:\n\n- any one-zone: GRID\n- private two-zone: DAY / NIGHT (by the night hours in Sending settings)\n- commercial two-zone (no generator): GRID / BATT\n- commercial three-zone (with generator): GRID / BATT / GEN\n\n\"All meters\" fills every meter left empty.",
+        "description": "Choose the metering type of every meter. Only types that fit the group's equipment are listed:\n\n- any one-zone: GRID\n- private two-zone: DAY / NIGHT (by the night hours in Sending settings)\n- commercial two-zone (no generator): GRID / BATTERY\n- commercial three-zone (with generator): GRID / BATTERY / GENERATOR\n\n\"All meters\" fills every meter left empty.",
         "data": {
           "all_meters": "All meters"
         },
@@ -208,8 +208,8 @@
         "private_1": "Private, one-zone (GRID)",
         "private_2": "Private, two-zone (DAY / NIGHT)",
         "commercial_1": "Commercial, one-zone (GRID)",
-        "commercial_2": "Commercial, two-zone (GRID / BATT)",
-        "commercial_3": "Commercial, three-zone (GRID / BATT / GEN)"
+        "commercial_2": "Commercial, two-zone (GRID / BATTERY)",
+        "commercial_3": "Commercial, three-zone (GRID / BATTERY / GENERATOR)"
       }
     }
   }

@@ -384,7 +384,7 @@ async def test_settings_night_hours(hass: HomeAssistant) -> None:
         (
             "Grid-Tied (Generator)",
             (12, 0),
-            {"flat_1": "DAY", "flat_2": "BATT", "shop": "GEN"},
+            {"flat_1": "DAY", "flat_2": "BATTERY", "shop": "GENERATOR"},
         ),
         (
             "Grid-Tied (Utility Grid)",

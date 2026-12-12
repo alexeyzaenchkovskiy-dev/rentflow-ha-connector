@@ -202,7 +202,7 @@ class BuildPayloadTest(unittest.TestCase):
 
     def test_key_order_with_timestamp(self):
         ts = datetime(2026, 1, 2, 3, 4, 5, 678901, tzinfo=timezone.utc)
-        payload = core.build_payload("m1", "BATT", 1.5, ts)
+        payload = core.build_payload("m1", "BATTERY", 1.5, ts)
         self.assertEqual(
             list(payload), ["hardware_id", "power_source", "metrics", "timestamp"]
         )
@@ -211,7 +211,7 @@ class BuildPayloadTest(unittest.TestCase):
     def test_timestamp_converted_to_utc(self):
         kyiv = timezone(timedelta(hours=2))
         ts = datetime(2026, 1, 2, 1, 0, 0, 5000, tzinfo=kyiv)
-        payload = core.build_payload("m1", "GEN", 1.0, ts)
+        payload = core.build_payload("m1", "GENERATOR", 1.0, ts)
         self.assertEqual(payload["timestamp"], "2026-01-01T23:00:00.005Z")
 
     def test_naive_timestamp_treated_as_utc(self):
@@ -219,12 +219,12 @@ class BuildPayloadTest(unittest.TestCase):
         self.assertEqual(payload["timestamp"], "2026-05-06T07:08:09.000Z")
 
     def test_unknown_source_rejected(self):
-        for value in ("SOLAR", "BATTERY", "GENERATOR"):
+        for value in ("SOLAR", "BATT", "GEN"):
             with self.subTest(value=value), self.assertRaises(ValueError):
                 core.build_payload("m1", value, 1.0)
 
     def test_all_payload_sources_accepted(self):
-        for value in ("GRID", "DAY", "NIGHT", "BATT", "GEN"):
+        for value in ("GRID", "DAY", "NIGHT", "BATTERY", "GENERATOR"):
             self.assertEqual(core.build_payload("m1", value, 1.0)["power_source"], value)
 
 
@@ -245,8 +245,8 @@ class PlanCycleTest(unittest.TestCase):
         self.assertEqual(
             plan.payloads,
             [
-                {"hardware_id": "m1", "power_source": "BATT", "metrics": {"energy": 10.0}},
-                {"hardware_id": "m2", "power_source": "BATT", "metrics": {"energy": 20.5}},
+                {"hardware_id": "m1", "power_source": "BATTERY", "metrics": {"energy": 10.0}},
+                {"hardware_id": "m2", "power_source": "BATTERY", "metrics": {"energy": 20.5}},
             ],
         )
         self.assertEqual(len(plan.zones), 1)
@@ -298,7 +298,7 @@ class PlanCycleTest(unittest.TestCase):
         )
         self.assertEqual(
             [(p["hardware_id"], p["power_source"], p["metrics"]["energy"]) for p in plan.payloads],
-            [("m1", "BATT", 1.0), ("m2", "BATT", 2.0), ("m3", "GEN", 3.0)],
+            [("m1", "BATTERY", 1.0), ("m2", "BATTERY", 2.0), ("m3", "GENERATOR", 3.0)],
         )
         self.assertEqual(
             [(s.zone, s.hardware_id, s.reason) for s in plan.skipped],
@@ -353,7 +353,7 @@ class PlanCycleTest(unittest.TestCase):
                 },
                 {
                     "hardware_id": "s1",
-                    "power_source": "BATT",
+                    "power_source": "BATTERY",
                     "metrics": {"energy": 7.0},
                     "timestamp": "2026-03-01T12:00:00.123Z",
                 },
@@ -397,20 +397,20 @@ class MeterTypeTest(unittest.TestCase):
 
     def test_commercial_two_zone(self):
         self.assertEqual(core.resolve_power_source("commercial_2", "GRID", False), "GRID")
-        self.assertEqual(core.resolve_power_source("commercial_2", "BATTERY", False), "BATT")
-        self.assertEqual(core.resolve_power_source("commercial_2", "GENERATOR", True), "BATT")
+        self.assertEqual(core.resolve_power_source("commercial_2", "BATTERY", False), "BATTERY")
+        self.assertEqual(core.resolve_power_source("commercial_2", "GENERATOR", True), "BATTERY")
         self.assertIsNone(core.resolve_power_source("commercial_2", None, False))
 
     def test_commercial_three_zone(self):
         self.assertEqual(core.resolve_power_source("commercial_3", "GRID", True), "GRID")
-        self.assertEqual(core.resolve_power_source("commercial_3", "BATTERY", False), "BATT")
-        self.assertEqual(core.resolve_power_source("commercial_3", "GENERATOR", False), "GEN")
+        self.assertEqual(core.resolve_power_source("commercial_3", "BATTERY", False), "BATTERY")
+        self.assertEqual(core.resolve_power_source("commercial_3", "GENERATOR", False), "GENERATOR")
         self.assertIsNone(core.resolve_power_source("commercial_3", None, False))
 
     def test_unknown_type_is_commercial_three_zone(self):
         for meter_type in (None, "", "bogus"):
             self.assertEqual(core.normalize_meter_type(meter_type), "commercial_3")
-            self.assertEqual(core.resolve_power_source(meter_type, "GENERATOR", False), "GEN")
+            self.assertEqual(core.resolve_power_source(meter_type, "GENERATOR", False), "GENERATOR")
 
     def test_needs_source(self):
         self.assertFalse(core.meter_needs_source("private_1"))
@@ -527,14 +527,14 @@ class PlanCycleMeterTypesTest(unittest.TestCase):
         )
         self.assertEqual(
             self._sources(plan),
-            [("p1", "GRID"), ("p2", "NIGHT"), ("c1", "GRID"), ("c2", "BATT"), ("c3", "GEN")],
+            [("p1", "GRID"), ("p2", "NIGHT"), ("c1", "GRID"), ("c2", "BATTERY"), ("c3", "GENERATOR")],
         )
 
     def test_on_battery(self):
         plan = core.plan_cycle([self._zone("Off-Grid", self.METERS)])
         self.assertEqual(
             self._sources(plan),
-            [("p1", "GRID"), ("p2", "DAY"), ("c1", "GRID"), ("c2", "BATT"), ("c3", "BATT")],
+            [("p1", "GRID"), ("p2", "DAY"), ("c1", "GRID"), ("c2", "BATTERY"), ("c3", "BATTERY")],
         )
 
     def test_unknown_source_skips_only_source_dependent_meters(self):
@@ -559,7 +559,7 @@ class PlanCycleMeterTypesTest(unittest.TestCase):
 
     def test_two_tuple_meter_uses_default_type(self):
         plan = core.plan_cycle([self._zone("Grid-Tied (Generator)", [("m1", "1")])])
-        self.assertEqual(self._sources(plan), [("m1", "GEN")])
+        self.assertEqual(self._sources(plan), [("m1", "GENERATOR")])
         self.assertTrue(plan.zones[0].needs_source)
 
 

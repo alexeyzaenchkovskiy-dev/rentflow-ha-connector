@@ -20,9 +20,17 @@ SOURCES = (SOURCE_GRID, SOURCE_GENERATOR, SOURCE_BATTERY)
 PAYLOAD_GRID = "GRID"
 PAYLOAD_DAY = "DAY"
 PAYLOAD_NIGHT = "NIGHT"
-PAYLOAD_BATT = "BATT"
-PAYLOAD_GEN = "GEN"
-PAYLOAD_SOURCES = (PAYLOAD_GRID, PAYLOAD_DAY, PAYLOAD_NIGHT, PAYLOAD_BATT, PAYLOAD_GEN)
+PAYLOAD_BATTERY = "BATTERY"
+PAYLOAD_GENERATOR = "GENERATOR"
+# GRID / GENERATOR / BATTERY are RentFlow's own names. DAY / NIGHT (private
+# two-zone) are not in RentFlow's list yet and still need their confirmation.
+PAYLOAD_SOURCES = (
+    PAYLOAD_GRID,
+    PAYLOAD_DAY,
+    PAYLOAD_NIGHT,
+    PAYLOAD_BATTERY,
+    PAYLOAD_GENERATOR,
+)
 
 # Metering type of a meter: commercial or private, and the number of tariff
 # zones. Stored as one string per meter.
@@ -45,15 +53,15 @@ DEFAULT_METER_TYPE = METER_COMMERCIAL_3
 _SOURCE_PAYLOADS = {
     METER_COMMERCIAL_2: {
         SOURCE_GRID: PAYLOAD_GRID,
-        SOURCE_BATTERY: PAYLOAD_BATT,
+        SOURCE_BATTERY: PAYLOAD_BATTERY,
         # Commercial two-zone is used on sites without a generator. Should the
         # source still report a generator, count it as not-grid power.
-        SOURCE_GENERATOR: PAYLOAD_BATT,
+        SOURCE_GENERATOR: PAYLOAD_BATTERY,
     },
     METER_COMMERCIAL_3: {
         SOURCE_GRID: PAYLOAD_GRID,
-        SOURCE_BATTERY: PAYLOAD_BATT,
-        SOURCE_GENERATOR: PAYLOAD_GEN,
+        SOURCE_BATTERY: PAYLOAD_BATTERY,
+        SOURCE_GENERATOR: PAYLOAD_GENERATOR,
     },
 }
 
@@ -91,8 +99,8 @@ def allowed_meter_types(has_source: bool, has_generator: bool) -> List[str]:
     """Metering types that make sense for a group's equipment.
 
     Without an inverter only source-independent types are offered. A site
-    without a generator gets commercial two-zone (GRID / BATT); a site with a
-    generator gets commercial three-zone (GRID / BATT / GEN) instead.
+    without a generator gets commercial two-zone (GRID / BATTERY); a site with a
+    generator gets commercial three-zone (GRID / BATTERY / GENERATOR) instead.
     """
     types = [METER_PRIVATE_1, METER_PRIVATE_2, METER_COMMERCIAL_1]
     if has_source:
@@ -186,8 +194,8 @@ def resolve_power_source(
 
     - any one-zone meter: always GRID;
     - private two-zone: NIGHT during the night hours, otherwise DAY;
-    - commercial two-zone: GRID on the grid, BATT on batteries or generator;
-    - commercial three-zone: GRID / BATT / GEN.
+    - commercial two-zone: GRID on the grid, BATTERY on batteries or generator;
+    - commercial three-zone: GRID / BATTERY / GENERATOR.
 
     Returns None when the value depends on the detected source and the source
     is not known: the meter must then be skipped.
