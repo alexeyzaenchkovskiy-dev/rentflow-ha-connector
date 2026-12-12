@@ -378,75 +378,167 @@ async def test_settings_night_hours(hass: HomeAssistant) -> None:
     assert entry.options["interval"] == 30
 
 
-@pytest.mark.parametrize(
-    ("source_state", "local_time", "expected"),
-    [
-        (
-            "Grid-Tied (Generator)",
-            (12, 0),
-            {"flat_1": "DAY", "flat_2": "BATTERY", "shop": "GENERATOR"},
-        ),
-        (
-            "Grid-Tied (Utility Grid)",
-            (23, 30),
-            {"flat_1": "NIGHT", "flat_2": "GRID", "shop": "GRID"},
-        ),
-        ("unavailable", (3, 0), {"flat_1": "NIGHT"}),
-    ],
-)
-async def test_publish_cycle(hass: HomeAssistant, source_state, local_time, expected) -> None:
-    await hass.config.async_set_time_zone("Europe/Kyiv")
-    _set_states(hass, source_state)
-    # The device name is the hardware id; here there is no device, so the
-    # entity's object id is used: flat_1_energy etc. Strip the suffix below.
-    entry = _entry(
-        {
-            "interval": 60,
-            "include_timestamp": False,
-            "zones": [
-                {
-                    "id": "z1",
-                    "name": "Building",
-                    "source_entity": SOURCE,
-                    "states": {
-                        "GRID": ["Grid-Tied (Utility Grid)"],
-                        "GENERATOR": ["Grid-Tied (Generator)"],
-                        "BATTERY": ["Off-Grid"],
-                    },
-                    "meters": METERS,
-                    "meter_types": {
-                        "sensor.flat_1_energy": "private_2",
-                        "sensor.flat_2_energy": "commercial_2",
-                        "sensor.shop_energy": "commercial_3",
-                    },
-                }
-            ],
-        }
-    )
-    entry.add_to_hass(hass)
+def _building(meter_types=None):
+    return {
+        "interval": 60,
+        "include_timestamp": False,
+        "zones": [
+            {
+                "id": "z1",
+                "name": "Building",
+                "source_kind": "deyecloud",
+                "source_entity": SOURCE,
+                "states": {
+                    "GRID": ["Grid-Tied (Utility Grid)"],
+                    "GENERATOR": ["Grid-Tied (Generator)"],
+                    "BATTERY": ["Off-Grid"],
+                },
+                "has_generator": True,
+                "meters": METERS,
+                "meter_types": meter_types
+                or {
+                    "sensor.flat_1_energy": "private_2",
+                    "sensor.flat_2_energy": "commercial_1",
+                    "sensor.shop_energy": "commercial_3",
+                },
+            }
+        ],
+    }
+
+
+async def _setup_with_client(hass, entry):
     client = MagicMock()
     client.connected = True
     client.publish.return_value = True
-    with patch(
+    patcher = patch(
         "custom_components.rentflow.coordinator.RentFlowMqttClient",
         return_value=client,
-    ):
-        assert await hass.config_entries.async_setup(entry.entry_id)
-        await hass.async_block_till_done()
-        publisher = entry.runtime_data
-        local = datetime(2026, 12, 12, *local_time, tzinfo=dt_util.get_default_time_zone())
-        with patch(
-            "custom_components.rentflow.coordinator.dt_util.now", return_value=local
-        ):
-            publisher._async_cycle()
+    )
+    patcher.start()
+    assert await hass.config_entries.async_setup(entry.entry_id)
+    await hass.async_block_till_done()
+    return client, patcher
 
-    sent = {}
+
+def _cycle_at(hass, entry, hour, minute=0):
+    local = datetime(2026, 12, 12, hour, minute, tzinfo=dt_util.get_default_time_zone())
+    with patch("custom_components.rentflow.coordinator.dt_util.now", return_value=local):
+        entry.runtime_data._async_cycle()
+
+
+def _sent(client):
+    result = {}
     for call in client.publish.call_args_list:
         topic, body = call.args
         payload = json.loads(body)
         assert topic == f"user/rentflow/{payload['hardware_id']}"
-        sent[payload["hardware_id"].removesuffix("_energy")] = payload["power_source"]
-    assert sent == expected
+        assert list(payload) == ["hardware_id", "power_source", "metrics"]
+        result[payload["hardware_id"].removesuffix("_energy")] = payload["power_source"]
+    return result
+
+
+@pytest.mark.parametrize(
+    ("source_state", "expected"),
+    [
+        ("Grid-Tied (Generator)", "GENERATOR"),
+        ("Grid-Tied (Utility Grid)", "GRID"),
+        ("Off-Grid", "BATTERY"),
+        ("unavailable", None),
+    ],
+)
+async def test_rentflow_gets_actual_source(hass: HomeAssistant, source_state, expected) -> None:
+    """Whatever the metering type, RentFlow gets the actual source."""
+    await hass.config.async_set_time_zone("Europe/Kyiv")
+    _set_states(hass, source_state)
+    entry = _entry(_building())
+    entry.add_to_hass(hass)
+    client, patcher = await _setup_with_client(hass, entry)
+    try:
+        _cycle_at(hass, entry, 23, 30)
+    finally:
+        patcher.stop()
+    expected_sent = (
+        {"flat_1": expected, "flat_2": expected, "shop": expected} if expected else {}
+    )
+    assert _sent(client) == expected_sent
+    await hass.config_entries.async_unload(entry.entry_id)
+
+
+async def test_zone_energy_sensors(hass: HomeAssistant) -> None:
+    await hass.config.async_set_time_zone("Europe/Kyiv")
+    _set_states(hass, "Grid-Tied (Utility Grid)")  # meters at 100, 101, 102 kWh
+    entry = _entry(_building())
+    entry.add_to_hass(hass)
+    _, patcher = await _setup_with_client(hass, entry)
+    try:
+        ent_reg = er.async_get(hass)
+
+        def zone_sensor(meter, zone):
+            entity_id = ent_reg.async_get_entity_id(
+                "sensor", DOMAIN, f"{entry.entry_id}_meter_{meter}_{zone}"
+            )
+            assert entity_id, (meter, zone)
+            return entity_id
+
+        # One-zone meter: only the total. Private two-zone: DAY / NIGHT.
+        # Commercial three-zone: GRID / BATTERY / GENERATOR. Plus a total each.
+        assert ent_reg.async_get_entity_id(
+            "sensor", DOMAIN, f"{entry.entry_id}_meter_sensor.flat_2_energy_grid"
+        ) is None
+        flat_2_total = zone_sensor("sensor.flat_2_energy", "total")
+        shop_total = zone_sensor("sensor.shop_energy", "total")
+        day = zone_sensor("sensor.flat_1_energy", "day")
+        night = zone_sensor("sensor.flat_1_energy", "night")
+        grid = zone_sensor("sensor.shop_energy", "grid")
+        gen = zone_sensor("sensor.shop_energy", "generator")
+        zone_sensor("sensor.shop_energy", "battery")
+
+        _cycle_at(hass, entry, 12)  # baseline
+        await hass.async_block_till_done()
+        assert hass.states.get(day).state == "0.0"
+
+        hass.states.async_set("sensor.flat_1_energy", "101.5", {"unit_of_measurement": "kWh"})
+        hass.states.async_set("sensor.shop_energy", "103", {"unit_of_measurement": "kWh"})
+        _cycle_at(hass, entry, 12, 1)
+        hass.states.async_set(SOURCE, "Grid-Tied (Generator)")
+        hass.states.async_set("sensor.flat_1_energy", "102", {"unit_of_measurement": "kWh"})
+        hass.states.async_set("sensor.shop_energy", "105.5", {"unit_of_measurement": "kWh"})
+        _cycle_at(hass, entry, 23, 30)
+        await hass.async_block_till_done()
+
+        assert float(hass.states.get(day).state) == pytest.approx(1.5)
+        assert float(hass.states.get(night).state) == pytest.approx(0.5)
+        assert float(hass.states.get(grid).state) == pytest.approx(1.0)
+        assert float(hass.states.get(gen).state) == pytest.approx(2.5)
+        assert float(hass.states.get(shop_total).state) == pytest.approx(3.5)
+        assert float(hass.states.get(flat_2_total).state) == pytest.approx(0.0)
+        attrs = hass.states.get(gen).attributes
+        assert attrs["unit_of_measurement"] == "kWh"
+        assert attrs["state_class"] == "total_increasing"
+        assert attrs["status"] == "collecting"
+        assert hass.states.get(grid).attributes["status"] == "paused"
+        assert hass.states.get(day).name.endswith("Meter 0 DAY")
+
+        # Totals survive a reload (stored), and keep counting.
+        assert await hass.config_entries.async_reload(entry.entry_id)
+        await hass.async_block_till_done()
+        assert float(hass.states.get(gen).state) == pytest.approx(2.5)
+        hass.states.async_set("sensor.shop_energy", "106", {"unit_of_measurement": "kWh"})
+        _cycle_at(hass, entry, 23, 31)
+        await hass.async_block_till_done()
+        assert float(hass.states.get(gen).state) == pytest.approx(3.0)
+
+        # New month: totals start from zero, the old ones go to last_period.
+        local = datetime(2027, 1, 1, 0, 1, tzinfo=dt_util.get_default_time_zone())
+        hass.states.async_set("sensor.shop_energy", "107", {"unit_of_measurement": "kWh"})
+        with patch("custom_components.rentflow.coordinator.dt_util.now", return_value=local):
+            entry.runtime_data._async_cycle()
+        await hass.async_block_till_done()
+        assert float(hass.states.get(gen).state) == pytest.approx(1.0)
+        assert hass.states.get(gen).attributes["last_period"] == pytest.approx(3.0)
+        assert hass.states.get(shop_total).attributes["last_period"] == pytest.approx(4.0)
+    finally:
+        patcher.stop()
     await hass.config_entries.async_unload(entry.entry_id)
 
 

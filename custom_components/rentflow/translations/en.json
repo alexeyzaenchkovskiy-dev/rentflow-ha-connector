@@ -80,8 +80,8 @@
         "data_description": {
           "interval": "How often meter readings are sent, in seconds (15-3600).",
           "include_timestamp": "Adds a UTC \"timestamp\" field to every message. Leave off unless RentFlow asked for it.",
-          "night_start": "Private two-zone meters send NIGHT from this time (Home Assistant time zone). Default 23:00.",
-          "night_end": "…and DAY from this time. Default 07:00."
+          "night_start": "Private two-zone meters count consumption as NIGHT from this time (Home Assistant time zone). Default 23:00. Used only for the zone sensors in Home Assistant.",
+          "night_end": "…and as DAY from this time. Default 07:00."
         }
       },
       "add_zone": {
@@ -144,7 +144,7 @@
       },
       "meter_types": {
         "title": "Metering type: {zone_name}",
-        "description": "Choose the metering type of every meter. Only types that fit the group's equipment are listed:\n\n- any one-zone: GRID\n- private two-zone: DAY / NIGHT (by the night hours in Sending settings)\n- commercial two-zone (no generator): GRID / BATTERY\n- commercial three-zone (with generator): GRID / BATTERY / GENERATOR\n\n\"All meters\" fills every meter left empty.",
+        "description": "Choose the metering type of every meter. RentFlow always gets the meter reading with the actual power source (GRID / GENERATOR / BATTERY) and splits the zones itself. The metering type decides how the connector splits consumption into zones for your own use in Home Assistant: it adds an energy sensor per zone for every multi-zone meter.\n\n- one-zone: no split\n- private two-zone: DAY / NIGHT (by the night hours in Sending settings)\n- commercial two-zone (no generator): GRID / BATTERY\n- commercial three-zone (with generator): GRID / BATTERY / GENERATOR\n\nOnly types that fit the group's equipment are listed. \"All meters\" fills every meter left empty.",
         "data": {
           "all_meters": "All meters"
         },
@@ -193,13 +193,19 @@
       },
       "zone_source": {
         "name": "Power source {group_name}"
+      },
+      "meter_zone": {
+        "name": "{meter} {zone}"
+      },
+      "meter_total": {
+        "name": "{meter} total"
       }
     }
   },
   "issues": {
     "source_unknown": {
       "title": "RentFlow: power source of group {group} is unknown",
-      "description": "For more than 10 minutes the state `{state}` of {entity} has matched none of the states configured for group {zone}. Commercial two- and three-zone meters of this group are not sent to RentFlow until it matches again; one-zone and private meters are still sent.\n\nCheck that the entity is available, then open the RentFlow integration options, edit group {zone} and add this state under the right power source."
+      "description": "For more than 10 minutes the state `{state}` of {entity} has matched none of the states configured for group {zone}. Meter readings of this group are not sent to RentFlow until it matches again.\n\nCheck that the entity is available, then open the RentFlow integration options, edit group {zone} and add this state under the right power source."
     }
   },
   "selector": {
