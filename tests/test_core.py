@@ -421,6 +421,49 @@ class MeterTypeTest(unittest.TestCase):
         self.assertTrue(core.meter_needs_source(None))
 
 
+class EquipmentTest(unittest.TestCase):
+    def test_allowed_meter_types(self):
+        self.assertEqual(
+            core.allowed_meter_types(False, False),
+            ["private_1", "private_2", "commercial_1"],
+        )
+        # Generator answer is ignored without an inverter.
+        self.assertEqual(
+            core.allowed_meter_types(False, True),
+            ["private_1", "private_2", "commercial_1"],
+        )
+        self.assertEqual(
+            core.allowed_meter_types(True, False),
+            ["private_1", "private_2", "commercial_1", "commercial_2"],
+        )
+        self.assertEqual(
+            core.allowed_meter_types(True, True),
+            ["private_1", "private_2", "commercial_1", "commercial_3"],
+        )
+
+    def test_solarman_device_relay_states(self):
+        mapping = core.KNOWN_SOURCE_STATES["solarman"]
+        expected = {
+            "Grid": "GRID",
+            "Inverter-Grid": "GRID",
+            "Generator": "GENERATOR",
+            "Inverter-Gen": "GENERATOR",
+            "Inverter": "BATTERY",
+            "Off": None,
+            "Power Supply": None,
+            "Grid-Generator": None,
+            "Inv-Grid-Gen": None,
+            "unavailable": None,
+        }
+        for state, source in expected.items():
+            with self.subTest(state=state):
+                self.assertEqual(core.map_source(state, mapping), source)
+        self.assertEqual(core.find_overlaps(mapping), [])
+
+    def test_deyecloud_states(self):
+        self.assertEqual(core.KNOWN_SOURCE_STATES["deyecloud"], DEYE_MAPPING)
+
+
 class NightTimeTest(unittest.TestCase):
     def _at(self, hour, minute=0, second=0):
         return datetime(2026, 12, 12, hour, minute, second)

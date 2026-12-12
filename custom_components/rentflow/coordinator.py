@@ -223,7 +223,8 @@ class RentFlowPublisher:
         dev_reg = dr.async_get(self.hass)
         inputs: List[ZoneInput] = []
         for zone in self.zones:
-            source = self.hass.states.get(zone[ZONE_SOURCE_ENTITY])
+            source_entity = zone.get(ZONE_SOURCE_ENTITY)
+            source = self.hass.states.get(source_entity) if source_entity else None
             meter_types: Dict[str, str] = zone.get(ZONE_METER_TYPES) or {}
             meters: List[Tuple[str, Optional[float], Optional[str]]] = []
             for entity_id in zone.get(ZONE_METERS, []):

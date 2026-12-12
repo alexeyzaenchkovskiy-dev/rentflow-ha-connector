@@ -86,22 +86,14 @@
       },
       "add_zone": {
         "title": "Add group",
-        "description": "A group is a set of meters powered from the same source (for example one inverter). On the next step you choose the metering type of every meter. Pick the entity that shows the power source and type its states exactly as Home Assistant shows them (Developer tools → States); copy and paste the text. Letter case and surrounding spaces are ignored.\n\nCurrent state of {source_entity}: `{current_state}`",
+        "description": "A group is a set of meters powered from the same inverter. Inverters found automatically: {found}.",
         "data": {
           "name": "Group name",
-          "source_entity": "Power source entity",
-          "grid_states": "States meaning GRID",
-          "generator_states": "States meaning GENERATOR",
-          "battery_states": "States meaning BATTERY",
-          "meters": "Energy meters"
+          "inverter": "Inverter"
         },
         "data_description": {
           "name": "For example the building or the floor.",
-          "source_entity": "Any entity whose state shows where power comes from, e.g. the inverter's grid connection status.",
-          "grid_states": "Exact state text(s) when the group is powered from the utility grid.",
-          "generator_states": "Exact state text(s) when the group is powered from a generator.",
-          "battery_states": "Exact state text(s) when the group runs on batteries (off-grid).",
-          "meters": "Cumulative energy sensors (kWh) of the breakers in this group."
+          "inverter": "Where the power source of these meters comes from. Solarman (on this hub) and Deye Cloud inverters are found automatically and their states are filled in for you."
         }
       },
       "edit_zone": {
@@ -111,23 +103,53 @@
         }
       },
       "edit_zone_form": {
-        "title": "Edit group {group_name}",
-        "description": "Type the source states exactly as Home Assistant shows them (Developer tools → States); copy and paste the text. Letter case and surrounding spaces are ignored.\n\nCurrent state of {source_entity}: `{current_state}`",
+        "title": "Edit group {zone_name}",
+        "description": "Inverters found automatically: {found}.",
         "data": {
           "name": "Group name",
-          "source_entity": "Power source entity",
-          "grid_states": "States meaning GRID",
-          "generator_states": "States meaning GENERATOR",
-          "battery_states": "States meaning BATTERY",
-          "meters": "Energy meters"
+          "inverter": "Inverter"
         },
         "data_description": {
           "name": "For example the building or the floor.",
+          "inverter": "Where the power source of these meters comes from. Solarman (on this hub) and Deye Cloud inverters are found automatically and their states are filled in for you."
+        }
+      },
+      "zone_states": {
+        "title": "Power source states: {zone_name}",
+        "description": "Pick the entity that shows the power source and type its states exactly as Home Assistant shows them (Developer tools → States); copy and paste the text. Letter case and surrounding spaces are ignored.\n\nCurrent state of {source_entity}: `{current_state}`",
+        "data": {
+          "source_entity": "Power source entity",
+          "grid_states": "States meaning grid (GRID)",
+          "generator_states": "States meaning generator (GEN)",
+          "battery_states": "States meaning batteries (BATT)"
+        },
+        "data_description": {
           "source_entity": "Any entity whose state shows where power comes from, e.g. the inverter's grid connection status.",
           "grid_states": "Exact state text(s) when the group is powered from the utility grid.",
           "generator_states": "Exact state text(s) when the group is powered from a generator.",
-          "battery_states": "Exact state text(s) when the group runs on batteries (off-grid).",
+          "battery_states": "Exact state text(s) when the group runs on batteries (off-grid)."
+        }
+      },
+      "zone_meters": {
+        "title": "Meters: {zone_name}",
+        "description": "Select the energy meters of this group. On the next step you choose the metering type of every meter.",
+        "data": {
+          "has_generator": "The site has a generator",
+          "meters": "Energy meters"
+        },
+        "data_description": {
+          "has_generator": "Filled in from the inverter where it reports generator energy. With a generator, commercial meters are three-zone (GRID / BATT / GEN); without one, two-zone (GRID / BATT).",
           "meters": "Cumulative energy sensors (kWh) of the breakers in this group."
+        }
+      },
+      "meter_types": {
+        "title": "Metering type: {zone_name}",
+        "description": "Choose the metering type of every meter. Only types that fit the group's equipment are listed:\n\n- any one-zone: GRID\n- private two-zone: DAY / NIGHT (by the night hours in Sending settings)\n- commercial two-zone (no generator): GRID / BATT\n- commercial three-zone (with generator): GRID / BATT / GEN\n\n\"All meters\" fills every meter left empty.",
+        "data": {
+          "all_meters": "All meters"
+        },
+        "data_description": {
+          "all_meters": "Optional. Applied to every meter whose own field is empty."
         }
       },
       "remove_zone": {
@@ -135,16 +157,6 @@
         "description": "The group's meters stop being sent to RentFlow.",
         "data": {
           "zone": "Group"
-        }
-      },
-      "meter_types": {
-        "title": "Metering type: {zone_name}",
-        "description": "Choose the metering type of every meter. It decides what is sent as power_source:\n\n- any one-zone: GRID\n- private two-zone: DAY / NIGHT (by the night hours in Sending settings)\n- commercial two-zone: GRID / BATT (BATT also while on the generator)\n- commercial three-zone: GRID / BATT / GEN\n\n\"All meters\" fills every meter left empty.",
-        "data": {
-          "all_meters": "All meters"
-        },
-        "data_description": {
-          "all_meters": "Optional. Applied to every meter whose own field is empty."
         }
       }
     },
@@ -157,7 +169,8 @@
       "no_meters": "Select at least one energy meter.",
       "meter_type_required": "Choose a metering type for every meter, or fill in \"All meters\".",
       "invalid_time": "Enter a time as HH:MM.",
-      "night_empty": "The night start and end must differ."
+      "night_empty": "The night start and end must differ.",
+      "inverter_required": "Choose an inverter, or \"No inverter\"."
     },
     "abort": {
       "zone_not_found": "This group no longer exists."

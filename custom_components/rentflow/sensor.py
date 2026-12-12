@@ -41,7 +41,9 @@ async def async_setup_entry(
 
     # Drop registry entries of zones that were removed in the options flow.
     ent_reg = er.async_get(hass)
-    wanted = {_zone_unique_id(entry.entry_id, zone[ZONE_ID]) for zone in publisher.zones}
+    # Groups without an inverter have no power source to show.
+    source_zones = [zone for zone in publisher.zones if zone.get(ZONE_SOURCE_ENTITY)]
+    wanted = {_zone_unique_id(entry.entry_id, zone[ZONE_ID]) for zone in source_zones}
     zone_prefix = _zone_unique_id(entry.entry_id, "")
     for reg_entry in er.async_entries_for_config_entry(ent_reg, entry.entry_id):
         if (
@@ -56,7 +58,7 @@ async def async_setup_entry(
         RentFlowLastPublishSensor(publisher),
         RentFlowMessagesSensor(publisher),
     ]
-    entities.extend(RentFlowZoneSourceSensor(publisher, zone) for zone in publisher.zones)
+    entities.extend(RentFlowZoneSourceSensor(publisher, zone) for zone in source_zones)
     async_add_entities(entities)
 
 

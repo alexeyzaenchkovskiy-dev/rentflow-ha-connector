@@ -36,6 +36,7 @@ from homeassistant.helpers.selector import (
 )
 
 from .client import probe_connection
+from .detect import DetectedInverter, async_find_inverters
 from .const import (
     CONF_CLIENT_ID,
     CONF_HOST,
@@ -54,27 +55,34 @@ from .const import (
     DEFAULT_PORT,
     DEFAULT_USE_TLS,
     DOMAIN,
+    FIELD_ALL_METERS,
     FIELD_BATTERY_STATES,
     FIELD_GENERATOR_STATES,
     FIELD_GRID_STATES,
+    FIELD_INVERTER,
     FIELD_ZONE,
     MAX_INTERVAL,
     MIN_INTERVAL,
+    ZONE_HAS_GENERATOR,
     ZONE_ID,
     ZONE_METER_TYPES,
     ZONE_METERS,
     ZONE_NAME,
     ZONE_SOURCE_ENTITY,
+    ZONE_SOURCE_KIND,
     ZONE_STATES,
 )
 from .core import (
     DEFAULT_NIGHT_END,
     DEFAULT_NIGHT_START,
-    METER_TYPES,
+    KNOWN_SOURCE_STATES,
     SOURCE_BATTERY,
     SOURCE_GENERATOR,
     SOURCE_GRID,
+    SOURCE_KIND_MANUAL,
+    SOURCE_KIND_NONE,
     UNMATCHABLE_STATES,
+    allowed_meter_types,
     find_overlaps,
     normalize_state,
     parse_time_of_day,
@@ -89,7 +97,19 @@ _STATE_FIELDS = (
 )
 _FORBIDDEN_TOPIC_CHARS = ("+", "#", "\x00")
 _NO_VALUE = "—"
-FIELD_ALL_METERS = "all_meters"
+
+# Labels of the two non-inverter choices in the inverter dropdown. Option
+# labels next to detected device names cannot come from translations.
+_INVERTER_CHOICE_LABELS = {
+    "uk": {
+        SOURCE_KIND_MANUAL: "Інший інвертор або сутність (стани вписати вручну)",
+        SOURCE_KIND_NONE: "Інвертора немає",
+    },
+    "en": {
+        SOURCE_KIND_MANUAL: "Other inverter or entity (type the states)",
+        SOURCE_KIND_NONE: "No inverter",
+    },
+}
 
 
 # ---------------------------------------------------------------------------
@@ -247,7 +267,7 @@ class RentFlowConfigFlow(ConfigFlow, domain=DOMAIN):
 
 
 # ---------------------------------------------------------------------------
-# Options: settings and zones
+# Options: settings and groups ("zones" in the stored data)
 # ---------------------------------------------------------------------------
 
 
@@ -269,38 +289,15 @@ def _clean_states(values: Any) -> List[str]:
     return cleaned
 
 
-def _zone_schema() -> vol.Schema:
-    states_selector = TextSelector(TextSelectorConfig(multiple=True))
-    return vol.Schema(
-        {
-            vol.Required(ZONE_NAME): TextSelector(),
-            vol.Required(ZONE_SOURCE_ENTITY): EntitySelector(EntitySelectorConfig()),
-            vol.Optional(FIELD_GRID_STATES): states_selector,
-            vol.Optional(FIELD_GENERATOR_STATES): states_selector,
-            vol.Optional(FIELD_BATTERY_STATES): states_selector,
-            vol.Required(ZONE_METERS): EntitySelector(
-                EntitySelectorConfig(domain="sensor", device_class="energy", multiple=True)
-            ),
-        }
-    )
+def _zone_kind(zone: Dict[str, Any]) -> str:
+    """Source kind of a stored zone; zones saved by 0.1.0 are manual."""
+    return zone.get(ZONE_SOURCE_KIND) or SOURCE_KIND_MANUAL
 
 
-def _zone_form_values(zone: Dict[str, Any]) -> Dict[str, Any]:
-    states = zone.get(ZONE_STATES, {})
-    values: Dict[str, Any] = {
-        ZONE_NAME: zone.get(ZONE_NAME, ""),
-        ZONE_SOURCE_ENTITY: zone.get(ZONE_SOURCE_ENTITY, ""),
-        ZONE_METERS: list(zone.get(ZONE_METERS, [])),
-    }
-    for field, source in _STATE_FIELDS:
-        values[field] = list(states.get(source, []))
-    return values
-
-
-def _meter_type_selector() -> SelectSelector:
+def _meter_type_selector(options: List[str]) -> SelectSelector:
     return SelectSelector(
         SelectSelectorConfig(
-            options=list(METER_TYPES),
+            options=options,
             translation_key="meter_type",
             mode=SelectSelectorMode.DROPDOWN,
         )
@@ -308,15 +305,23 @@ def _meter_type_selector() -> SelectSelector:
 
 
 class RentFlowOptionsFlow(OptionsFlow):
-    """Edit interval/timestamp settings and the zones."""
+    """Edit sending settings and the groups of meters.
+
+    Adding or editing a group runs these steps, all sharing ``self._draft``:
+    equipment (``add_zone`` / ``edit_zone_form``) -> ``zone_states`` (only
+    for a manually chosen entity) -> ``zone_meters`` -> ``meter_types``.
+    """
 
     def __init__(self) -> None:
         self._zones: Optional[List[Dict[str, Any]]] = None
         self._edit_zone_id: Optional[str] = None
-        # Zone validated in the zone form, waiting for the meter types step.
-        self._pending_zone: Optional[Dict[str, Any]] = None
+        # Group being added or edited.
+        self._draft: Optional[Dict[str, Any]] = None
+        self._inverters: List[DetectedInverter] = []
         # Field label in the meter types form -> meter entity_id.
         self._meter_fields: Dict[str, str] = {}
+
+    # -- helpers ------------------------------------------------------------
 
     @property
     def _zone_list(self) -> List[Dict[str, Any]]:
@@ -351,48 +356,6 @@ class RentFlowOptionsFlow(OptionsFlow):
             for zone in self._zone_list
         ]
 
-    def _validate_zone(
-        self, user_input: Dict[str, Any], zone_id: Optional[str]
-    ) -> Tuple[Dict[str, Any], Dict[str, str]]:
-        errors: Dict[str, str] = {}
-
-        name = str(user_input.get(ZONE_NAME, "")).strip()
-        if not name:
-            errors[ZONE_NAME] = "name_required"
-        elif any(
-            zone[ZONE_ID] != zone_id
-            and normalize_state(zone[ZONE_NAME]) == normalize_state(name)
-            for zone in self._zone_list
-        ):
-            errors[ZONE_NAME] = "name_exists"
-
-        states = {source: _clean_states(user_input.get(field)) for field, source in _STATE_FIELDS}
-        all_states = [state for values in states.values() for state in values]
-        if not all_states:
-            errors["base"] = "no_states"
-        elif any(normalize_state(state) in UNMATCHABLE_STATES for state in all_states):
-            errors["base"] = "reserved_state"
-        elif find_overlaps(states):
-            errors["base"] = "state_overlap"
-
-        meters = list(dict.fromkeys(user_input.get(ZONE_METERS) or []))
-        if not meters:
-            errors[ZONE_METERS] = "no_meters"
-
-        previous = self._find_zone(zone_id) if zone_id else None
-        old_types = (previous or {}).get(ZONE_METER_TYPES) or {}
-        zone = {
-            ZONE_ID: zone_id or uuid.uuid4().hex,
-            ZONE_NAME: name,
-            ZONE_SOURCE_ENTITY: str(user_input.get(ZONE_SOURCE_ENTITY, "")),
-            ZONE_STATES: states,
-            ZONE_METERS: meters,
-            ZONE_METER_TYPES: {
-                meter: old_types[meter] for meter in meters if meter in old_types
-            },
-        }
-        return zone, errors
-
     def _meter_label(self, entity_id: str) -> str:
         """Field label for one meter: its friendly name and entity id."""
         state = self.hass.states.get(entity_id)
@@ -400,6 +363,18 @@ class RentFlowOptionsFlow(OptionsFlow):
         if not name or name == entity_id:
             return entity_id
         return f"{name} · {entity_id}"
+
+    def _choice_labels(self) -> Dict[str, str]:
+        language = (self.hass.config.language or "en").split("-")[0]
+        return _INVERTER_CHOICE_LABELS.get(language, _INVERTER_CHOICE_LABELS["en"])
+
+    def _inverter_by_entity(self, entity_id: str) -> Optional[DetectedInverter]:
+        for inverter in self._inverters:
+            if inverter.entity_id == entity_id:
+                return inverter
+        return None
+
+    # -- menu and settings --------------------------------------------------
 
     async def async_step_init(
         self, user_input: Optional[Dict[str, Any]] = None
@@ -466,31 +441,25 @@ class RentFlowOptionsFlow(OptionsFlow):
         )
         return self.async_show_form(step_id="settings", data_schema=schema, errors=errors)
 
+    # -- step 1: equipment --------------------------------------------------
+
     async def async_step_add_zone(
         self, user_input: Optional[Dict[str, Any]] = None
     ) -> ConfigFlowResult:
-        errors: Dict[str, str] = {}
-        if user_input is not None:
-            zone, errors = self._validate_zone(user_input, None)
-            if not errors:
-                self._pending_zone = zone
-                return await self.async_step_meter_types()
-        values = user_input or {}
-        return self.async_show_form(
-            step_id="add_zone",
-            data_schema=self.add_suggested_values_to_schema(_zone_schema(), values),
-            errors=errors,
-            description_placeholders={
-                "source_entity": values.get(ZONE_SOURCE_ENTITY) or _NO_VALUE,
-                "current_state": self._current_state_text(values.get(ZONE_SOURCE_ENTITY)),
-            },
-        )
+        if self._draft is None:
+            self._draft = {ZONE_ID: uuid.uuid4().hex, ZONE_METER_TYPES: {}}
+        return await self._async_equipment_step("add_zone", user_input)
 
     async def async_step_edit_zone(
         self, user_input: Optional[Dict[str, Any]] = None
     ) -> ConfigFlowResult:
         if user_input is not None:
-            self._edit_zone_id = user_input[FIELD_ZONE]
+            zone = self._find_zone(user_input[FIELD_ZONE])
+            if zone is None:
+                return self.async_abort(reason="zone_not_found")
+            self._edit_zone_id = zone[ZONE_ID]
+            self._draft = deepcopy(zone)
+            self._draft.setdefault(ZONE_SOURCE_KIND, SOURCE_KIND_MANUAL)
             return await self.async_step_edit_zone_form()
         return self.async_show_form(
             step_id="edit_zone",
@@ -508,37 +477,222 @@ class RentFlowOptionsFlow(OptionsFlow):
     async def async_step_edit_zone_form(
         self, user_input: Optional[Dict[str, Any]] = None
     ) -> ConfigFlowResult:
-        zone = self._find_zone(self._edit_zone_id)
-        if zone is None:
+        if self._draft is None or self._find_zone(self._edit_zone_id) is None:
+            return self.async_abort(reason="zone_not_found")
+        return await self._async_equipment_step("edit_zone_form", user_input)
+
+    async def _async_equipment_step(
+        self, step_id: str, user_input: Optional[Dict[str, Any]]
+    ) -> ConfigFlowResult:
+        """Group name and where the power source comes from."""
+        draft = self._draft
+        assert draft is not None
+        self._inverters = async_find_inverters(self.hass)
+        errors: Dict[str, str] = {}
+
+        if user_input is not None:
+            name = str(user_input.get(ZONE_NAME, "")).strip()
+            if not name:
+                errors[ZONE_NAME] = "name_required"
+            elif any(
+                zone[ZONE_ID] != draft[ZONE_ID]
+                and normalize_state(zone[ZONE_NAME]) == normalize_state(name)
+                for zone in self._zone_list
+            ):
+                errors[ZONE_NAME] = "name_exists"
+            choice = user_input.get(FIELD_INVERTER) or ""
+            if not choice:
+                errors[FIELD_INVERTER] = "inverter_required"
+            if not errors:
+                return await self._async_apply_equipment(name, choice)
+
+        labels = self._choice_labels()
+        options = [
+            SelectOptionDict(value=inv.entity_id, label=inv.label)
+            for inv in self._inverters
+        ]
+        current = draft.get(ZONE_SOURCE_ENTITY) or ""
+        kind = draft.get(ZONE_SOURCE_KIND)
+        if (
+            current
+            and kind not in (None, SOURCE_KIND_MANUAL, SOURCE_KIND_NONE)
+            and self._inverter_by_entity(current) is None
+        ):
+            options.append(SelectOptionDict(value=current, label=current))
+        options.append(
+            SelectOptionDict(value=SOURCE_KIND_MANUAL, label=labels[SOURCE_KIND_MANUAL])
+        )
+        options.append(
+            SelectOptionDict(value=SOURCE_KIND_NONE, label=labels[SOURCE_KIND_NONE])
+        )
+
+        if user_input is not None:
+            suggested = dict(user_input)
+        else:
+            suggested = {ZONE_NAME: draft.get(ZONE_NAME, "")}
+            if kind == SOURCE_KIND_NONE:
+                suggested[FIELD_INVERTER] = SOURCE_KIND_NONE
+            elif current and self._inverter_by_entity(current) is not None:
+                # Also for a manual (e.g. 0.1.0) group whose entity is now found.
+                suggested[FIELD_INVERTER] = current
+            elif kind == SOURCE_KIND_MANUAL:
+                suggested[FIELD_INVERTER] = SOURCE_KIND_MANUAL
+            elif current:
+                suggested[FIELD_INVERTER] = current
+            elif len(self._inverters) == 1:
+                suggested[FIELD_INVERTER] = self._inverters[0].entity_id
+        schema = vol.Schema(
+            {
+                vol.Required(ZONE_NAME): TextSelector(),
+                vol.Required(FIELD_INVERTER): SelectSelector(
+                    SelectSelectorConfig(options=options, mode=SelectSelectorMode.DROPDOWN)
+                ),
+            }
+        )
+        return self.async_show_form(
+            step_id=step_id,
+            data_schema=self.add_suggested_values_to_schema(schema, suggested),
+            errors=errors,
+            description_placeholders={
+                "zone_name": draft.get(ZONE_NAME, ""),
+                "found": str(len(self._inverters)),
+            },
+        )
+
+    async def _async_apply_equipment(self, name: str, choice: str) -> ConfigFlowResult:
+        """Store the equipment choice in the draft and go to the next step."""
+        draft = self._draft
+        assert draft is not None
+        previous_entity = draft.get(ZONE_SOURCE_ENTITY)
+        draft[ZONE_NAME] = name
+        inverter = self._inverter_by_entity(choice)
+        if inverter is not None:
+            # Keep a saved generator answer while the inverter stays the same;
+            # otherwise start from what the inverter reports.
+            if previous_entity != inverter.entity_id or draft.get(ZONE_HAS_GENERATOR) is None:
+                draft[ZONE_HAS_GENERATOR] = bool(inverter.has_generator)
+            draft[ZONE_SOURCE_KIND] = inverter.kind
+            draft[ZONE_SOURCE_ENTITY] = inverter.entity_id
+            draft[ZONE_STATES] = deepcopy(KNOWN_SOURCE_STATES[inverter.kind])
+            return await self.async_step_zone_meters()
+        if choice == SOURCE_KIND_NONE:
+            draft[ZONE_SOURCE_KIND] = SOURCE_KIND_NONE
+            draft[ZONE_SOURCE_ENTITY] = ""
+            draft[ZONE_STATES] = {}
+            draft[ZONE_HAS_GENERATOR] = False
+            return await self.async_step_zone_meters()
+        if choice != SOURCE_KIND_MANUAL:
+            # A saved Solarman / Deye Cloud entity that is no longer found:
+            # edit it the manual way, keeping its states.
+            draft[ZONE_SOURCE_ENTITY] = choice
+        draft[ZONE_SOURCE_KIND] = SOURCE_KIND_MANUAL
+        return await self.async_step_zone_states()
+
+    # -- step 2 (manual only): source entity and its states -----------------
+
+    async def async_step_zone_states(
+        self, user_input: Optional[Dict[str, Any]] = None
+    ) -> ConfigFlowResult:
+        draft = self._draft
+        if draft is None:
             return self.async_abort(reason="zone_not_found")
         errors: Dict[str, str] = {}
         if user_input is not None:
-            updated, errors = self._validate_zone(user_input, zone[ZONE_ID])
+            states = {
+                source: _clean_states(user_input.get(field))
+                for field, source in _STATE_FIELDS
+            }
+            all_states = [state for values in states.values() for state in values]
+            if not all_states:
+                errors["base"] = "no_states"
+            elif any(normalize_state(state) in UNMATCHABLE_STATES for state in all_states):
+                errors["base"] = "reserved_state"
+            elif find_overlaps(states):
+                errors["base"] = "state_overlap"
             if not errors:
-                self._pending_zone = updated
-                return await self.async_step_meter_types()
+                draft[ZONE_SOURCE_ENTITY] = str(user_input.get(ZONE_SOURCE_ENTITY, ""))
+                draft[ZONE_STATES] = states
+                if draft.get(ZONE_HAS_GENERATOR) is None:
+                    draft[ZONE_HAS_GENERATOR] = bool(states.get(SOURCE_GENERATOR))
+                return await self.async_step_zone_meters()
             values = user_input
         else:
-            values = _zone_form_values(zone)
+            stored = draft.get(ZONE_STATES) or {}
+            values = {ZONE_SOURCE_ENTITY: draft.get(ZONE_SOURCE_ENTITY) or None}
+            for field, source in _STATE_FIELDS:
+                values[field] = list(stored.get(source, []))
+        states_selector = TextSelector(TextSelectorConfig(multiple=True))
+        schema = vol.Schema(
+            {
+                vol.Required(ZONE_SOURCE_ENTITY): EntitySelector(EntitySelectorConfig()),
+                vol.Optional(FIELD_GRID_STATES): states_selector,
+                vol.Optional(FIELD_GENERATOR_STATES): states_selector,
+                vol.Optional(FIELD_BATTERY_STATES): states_selector,
+            }
+        )
         return self.async_show_form(
-            step_id="edit_zone_form",
-            data_schema=self.add_suggested_values_to_schema(_zone_schema(), values),
+            step_id="zone_states",
+            data_schema=self.add_suggested_values_to_schema(schema, values),
             errors=errors,
             description_placeholders={
-                "zone_name": zone[ZONE_NAME],
+                "zone_name": draft.get(ZONE_NAME, ""),
                 "source_entity": values.get(ZONE_SOURCE_ENTITY) or _NO_VALUE,
                 "current_state": self._current_state_text(values.get(ZONE_SOURCE_ENTITY)),
             },
         )
 
+    # -- step 3: generator and meters ---------------------------------------
+
+    async def async_step_zone_meters(
+        self, user_input: Optional[Dict[str, Any]] = None
+    ) -> ConfigFlowResult:
+        draft = self._draft
+        if draft is None:
+            return self.async_abort(reason="zone_not_found")
+        has_source = draft.get(ZONE_SOURCE_KIND) != SOURCE_KIND_NONE
+        errors: Dict[str, str] = {}
+        if user_input is not None:
+            meters = list(dict.fromkeys(user_input.get(ZONE_METERS) or []))
+            if not meters:
+                errors[ZONE_METERS] = "no_meters"
+            else:
+                draft[ZONE_METERS] = meters
+                draft[ZONE_HAS_GENERATOR] = has_source and bool(
+                    user_input.get(ZONE_HAS_GENERATOR, False)
+                )
+                return await self.async_step_meter_types()
+        fields: Dict[Any, Any] = {}
+        if has_source:
+            fields[
+                vol.Required(
+                    ZONE_HAS_GENERATOR, default=bool(draft.get(ZONE_HAS_GENERATOR))
+                )
+            ] = BooleanSelector()
+        fields[vol.Required(ZONE_METERS)] = EntitySelector(
+            EntitySelectorConfig(domain="sensor", device_class="energy", multiple=True)
+        )
+        suggested = user_input or {ZONE_METERS: list(draft.get(ZONE_METERS, []))}
+        return self.async_show_form(
+            step_id="zone_meters",
+            data_schema=self.add_suggested_values_to_schema(vol.Schema(fields), suggested),
+            errors=errors,
+            description_placeholders={"zone_name": draft.get(ZONE_NAME, "")},
+        )
+
+    # -- step 4: metering type per meter ------------------------------------
+
     async def async_step_meter_types(
         self, user_input: Optional[Dict[str, Any]] = None
     ) -> ConfigFlowResult:
-        """Choose the metering type of every meter of the zone being saved."""
-        zone = self._pending_zone
-        if zone is None:
+        """Choose the metering type of every meter of the group being saved."""
+        draft = self._draft
+        if draft is None:
             return self.async_abort(reason="zone_not_found")
-        meters: List[str] = zone[ZONE_METERS]
+        meters: List[str] = draft[ZONE_METERS]
+        allowed = allowed_meter_types(
+            draft.get(ZONE_SOURCE_KIND) != SOURCE_KIND_NONE,
+            bool(draft.get(ZONE_HAS_GENERATOR)),
+        )
         if user_input is None:
             self._meter_fields = {self._meter_label(meter): meter for meter in meters}
         errors: Dict[str, str] = {}
@@ -547,39 +701,56 @@ class RentFlowOptionsFlow(OptionsFlow):
             chosen: Dict[str, str] = {}
             for label, meter in self._meter_fields.items():
                 value = user_input.get(label) or for_all
-                if value in METER_TYPES:
+                if value in allowed:
                     chosen[meter] = value
             if len(chosen) < len(meters):
                 errors["base"] = "meter_type_required"
             else:
-                zone[ZONE_METER_TYPES] = chosen
-                existing = self._find_zone(zone[ZONE_ID])
-                if existing is None:
-                    self._zone_list.append(zone)
-                else:
-                    existing.clear()
-                    existing.update(zone)
-                self._pending_zone = None
-                return self._save()
+                return self._save_draft(chosen)
 
-        fields: Dict[Any, Any] = {vol.Optional(FIELD_ALL_METERS): _meter_type_selector()}
+        selector = _meter_type_selector(allowed)
+        fields: Dict[Any, Any] = {vol.Optional(FIELD_ALL_METERS): selector}
         for label in self._meter_fields:
-            fields[vol.Optional(label)] = _meter_type_selector()
+            fields[vol.Optional(label)] = selector
         if user_input is not None:
             suggested = {key: value for key, value in user_input.items() if value}
         else:
-            types = zone.get(ZONE_METER_TYPES) or {}
+            types = draft.get(ZONE_METER_TYPES) or {}
             suggested = {
                 label: types[meter]
                 for label, meter in self._meter_fields.items()
-                if meter in types
+                if types.get(meter) in allowed
             }
         return self.async_show_form(
             step_id="meter_types",
             data_schema=self.add_suggested_values_to_schema(vol.Schema(fields), suggested),
             errors=errors,
-            description_placeholders={"zone_name": zone[ZONE_NAME]},
+            description_placeholders={"zone_name": draft.get(ZONE_NAME, "")},
         )
+
+    def _save_draft(self, meter_types: Dict[str, str]) -> ConfigFlowResult:
+        draft = self._draft
+        assert draft is not None
+        zone = {
+            ZONE_ID: draft[ZONE_ID],
+            ZONE_NAME: draft[ZONE_NAME],
+            ZONE_SOURCE_KIND: draft[ZONE_SOURCE_KIND],
+            ZONE_SOURCE_ENTITY: draft.get(ZONE_SOURCE_ENTITY) or "",
+            ZONE_STATES: draft.get(ZONE_STATES) or {},
+            ZONE_HAS_GENERATOR: bool(draft.get(ZONE_HAS_GENERATOR)),
+            ZONE_METERS: list(draft[ZONE_METERS]),
+            ZONE_METER_TYPES: meter_types,
+        }
+        existing = self._find_zone(zone[ZONE_ID])
+        if existing is None:
+            self._zone_list.append(zone)
+        else:
+            existing.clear()
+            existing.update(zone)
+        self._draft = None
+        return self._save()
+
+    # -- remove ---------------------------------------------------------------
 
     async def async_step_remove_zone(
         self, user_input: Optional[Dict[str, Any]] = None

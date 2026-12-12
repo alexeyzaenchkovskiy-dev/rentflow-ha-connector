@@ -38,12 +38,17 @@ ZONE_STATES = "states"
 ZONE_METERS = "meters"
 # {meter entity_id: metering type}, see core.METER_TYPES
 ZONE_METER_TYPES = "meter_types"
+# core.SOURCE_KINDS; a zone without it is "manual" (0.1.0 configs)
+ZONE_SOURCE_KIND = "source_kind"
+ZONE_HAS_GENERATOR = "has_generator"
 
 # Zone form fields
 FIELD_GRID_STATES = "grid_states"
 FIELD_GENERATOR_STATES = "generator_states"
 FIELD_BATTERY_STATES = "battery_states"
 FIELD_ZONE = "zone"
+FIELD_INVERTER = "inverter"
+FIELD_ALL_METERS = "all_meters"
 
 # MQTT
 MQTT_QOS = 1

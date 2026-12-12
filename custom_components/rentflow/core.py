@@ -57,6 +57,49 @@ _SOURCE_PAYLOADS = {
     },
 }
 
+# Where a group's power source comes from.
+SOURCE_KIND_SOLARMAN = "solarman"  # local Solarman integration (main case)
+SOURCE_KIND_DEYECLOUD = "deyecloud"  # Deye Cloud integration (exception)
+SOURCE_KIND_MANUAL = "manual"  # any entity, states typed by the user
+SOURCE_KIND_NONE = "none"  # no inverter: only source-independent types
+SOURCE_KINDS = (
+    SOURCE_KIND_SOLARMAN,
+    SOURCE_KIND_DEYECLOUD,
+    SOURCE_KIND_MANUAL,
+    SOURCE_KIND_NONE,
+)
+
+# States of the auto-detected status entities, per integration.
+KNOWN_SOURCE_STATES: Dict[str, Dict[str, List[str]]] = {
+    # Solarman "Device Relay" (Deye hybrid inverters). The relay state names
+    # what is connected: the inverter alone means off-grid (batteries).
+    SOURCE_KIND_SOLARMAN: {
+        SOURCE_GRID: ["Grid", "Inverter-Grid"],
+        SOURCE_GENERATOR: ["Generator", "Inverter-Gen"],
+        SOURCE_BATTERY: ["Inverter"],
+    },
+    # Deye Cloud "STSGridConnectionStatus".
+    SOURCE_KIND_DEYECLOUD: {
+        SOURCE_GRID: ["Grid-Tied (Utility Grid)"],
+        SOURCE_GENERATOR: ["Grid-Tied (Generator)"],
+        SOURCE_BATTERY: ["Off-Grid"],
+    },
+}
+
+
+def allowed_meter_types(has_source: bool, has_generator: bool) -> List[str]:
+    """Metering types that make sense for a group's equipment.
+
+    Without an inverter only source-independent types are offered. A site
+    without a generator gets commercial two-zone (GRID / BATT); a site with a
+    generator gets commercial three-zone (GRID / BATT / GEN) instead.
+    """
+    types = [METER_PRIVATE_1, METER_PRIVATE_2, METER_COMMERCIAL_1]
+    if has_source:
+        types.append(METER_COMMERCIAL_3 if has_generator else METER_COMMERCIAL_2)
+    return types
+
+
 DEFAULT_NIGHT_START = "23:00:00"
 DEFAULT_NIGHT_END = "07:00:00"
 
